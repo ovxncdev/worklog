@@ -13,9 +13,14 @@ import './styles/theme.css'
 import '@tabler/core'
 
 import { router } from './app/router'
+import { AuthProvider } from './features/auth/AuthProvider'
+import { mockAuthService } from './features/auth/mockAuthService'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <RouterProvider router={router} />
+    {/* Temporary: swap mockAuthService for the API-backed service in M4. */}
+    <AuthProvider service={mockAuthService}>
+      <RouterProvider router={router} />
+    </AuthProvider>
   </StrictMode>,
 )

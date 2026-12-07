@@ -3,10 +3,10 @@
 React + TypeScript single-page application for Worklog, built with Vite and
 styled with Tabler UI (Bootstrap 5).
 
-Current state: **M2.3 — Analytics and Forecast pages.** Application shell
-plus working Overview, Tasks, Analytics and Forecast pages, all on shared
-temporary in-memory sample data. Settings is still an empty container. No
-backend calls or authentication yet.
+Current state: **M2.4 — Login, Registration and Settings.** Every page is
+in place on temporary data: Overview, Tasks, Analytics, Forecast, Settings,
+Login and Registration. Authentication is a browser-only mock and tasks are
+in-memory sample data. There are no backend calls yet.
 
 ## Requirements
 
@@ -65,12 +65,14 @@ frontend/
     │   ├── router.tsx         Route table
     │   └── navigation.ts      Sidebar entries (path, label, icon)
     ├── layouts/
-    │   └── AppLayout.tsx      Shell: sidebar + header + routed page
+    │   ├── AppLayout.tsx      Shell: sidebar + header + routed page
+    │   └── AuthLayout.tsx     Centred layout for Login and Registration
     ├── components/
     │   ├── layout/
     │   │   ├── Sidebar.tsx    Light vertical sidebar, responsive menu
     │   │   ├── Header.tsx     Top header (lg and up)
-    │   │   ├── PageHeader.tsx Page title, optional action buttons, tab title
+    │   │   ├── PageHeader.tsx Page title and optional action buttons
+    │   │   ├── usePageTitle.ts Browser tab title
     │   │   └── PageBody.tsx   Page body container
     │   └── ui/                Reusable, feature-independent components
     │       ├── Modal.tsx      React wrapper around Tabler's modal plugin
@@ -88,6 +90,16 @@ frontend/
     │   │       ├── StatusDonutChart.tsx        Tasks-by-status donut chart
     │   │       ├── PriorityBreakdown.tsx       Tabler progress bars
     │   │       └── DateRangeSelector.tsx       Tabler segmented control
+    │   ├── auth/
+    │   │   ├── authService.ts     The AuthService contract, Session, AuthError
+    │   │   ├── mockAuthService.ts TEMPORARY mock implementation (deleted in M4)
+    │   │   ├── authContext.ts     Context and useAuth()
+    │   │   ├── AuthProvider.tsx   Holds the session; takes an AuthService
+    │   │   ├── validation.ts      Client-side form checks
+    │   │   └── components/
+    │   │       ├── RouteGuards.tsx    RequireAuth and GuestOnly
+    │   │       ├── EmailField.tsx     Email input with inline error
+    │   │       └── PasswordField.tsx  Password input with show/hide
     │   ├── forecast/
     │   │   ├── forecast.ts    Pure forecasting logic (replaced by API in M4)
     │   │   └── components/
@@ -123,16 +135,20 @@ frontend/
 
 ## Routes
 
-| Path | Page |
-| --- | --- |
-| `/` | Overview |
-| `/tasks` | Tasks |
-| `/analytics` | Analytics |
-| `/forecast` | Forecast |
-| `/settings` | Settings |
-| anything else | Page not found |
+| Path | Page | Access |
+| --- | --- | --- |
+| `/login` | Login | Signed out only |
+| `/register` | Registration | Signed out only |
+| `/` | Overview | Signed in |
+| `/tasks` | Tasks | Signed in |
+| `/analytics` | Analytics | Signed in |
+| `/forecast` | Forecast | Signed in |
+| `/settings` | Settings | Signed in |
+| anything else | Page not found | Signed in |
 
-Login and Registration will be added as routes outside `AppLayout`.
+Signed-out visitors to a protected path are sent to `/login` and returned to
+that path after signing in. Signed-in visitors to `/login` or `/register`
+are sent to Overview.
 
 ## Implementation notes
 
@@ -151,9 +167,28 @@ Login and Registration will be added as routes outside `AppLayout`.
   through `components/ui/Modal.tsx`, which drives Tabler's own Modal plugin so
   the animation, backdrop, focus trap and Escape key are Tabler's, not
   re-implemented.
+- **Mock authentication (temporary).** The UI depends only on the
+  `AuthService` interface in `features/auth/authService.ts`. The current
+  implementation, `mockAuthService.ts`, is chosen in exactly one place,
+  `main.tsx`; M4 replaces it there with an API-backed implementation and
+  deletes the mock. The mock provides no security and is for demonstration
+  only. Accounts (email and password) are held in memory and are never
+  written to browser storage, so accounts created through Registration are
+  lost on reload; the built-in demo account (`demo@worklog.test` /
+  `worklog-demo`) always exists. The session, which is an email address and
+  sign-in time only, is kept in `sessionStorage` so a reload stays signed in
+  until the tab is closed or the user signs out.
+- **Route guards.** `RequireAuth` and `GuestOnly` only decide what the UI
+  shows. Real access control belongs to the backend.
+- **Form validation.** Email format, required fields, a minimum password
+  length of 8 and matching confirmation are checked in
+  `features/auth/validation.ts`. The length is a placeholder until the
+  backend defines the password policy.
 - **Task state.** `TasksProvider` (mounted in `AppLayout`) holds the task
   records in React state, seeded from `sampleTasks.ts`, and shares them
   through React context. Pages read and change them with `useTasks()`.
+  The records are not yet per-user: signing out and back in, as anyone,
+  starts again from the sample data.
   Changes are lost on reload by design. Filtering, sorting and pagination
   are pure functions in `taskList.ts`.
 - **Dashboard statistics.** Everything on the Overview page is computed from

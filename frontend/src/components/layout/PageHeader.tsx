@@ -1,5 +1,6 @@
-import { useEffect } from 'react'
 import type { ReactNode } from 'react'
+
+import { usePageTitle } from './usePageTitle'
 
 interface PageHeaderProps {
   title: string
@@ -9,9 +10,7 @@ interface PageHeaderProps {
 
 /** Tabler page header. Also keeps the browser tab title in sync. */
 export function PageHeader({ title, actions }: PageHeaderProps) {
-  useEffect(() => {
-    document.title = `${title} · Worklog`
-  }, [title])
+  usePageTitle(title)
 
   return (
     <div className="page-header d-print-none">
