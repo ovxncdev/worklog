@@ -1,0 +1,139 @@
+# Worklog development stack.
+#
+#   frontend (Nginx)  ->  backend (FastAPI)  ->  postgres, redis
+#
+# Networks
+#   edge  frontend and backend. The only network with published ports.
+#   data  backend, postgres and redis. Internal: no route to or from the
+#         host or the internet, and no published ports.
+#
+# Published ports bind to 127.0.0.1 only, so nothing is reachable from
+# other machines on the network. PostgreSQL and Redis publish no ports.
+#
+# All credentials come from .env (see .env.example). A missing value stops
+# `docker compose` with an error instead of starting with a default.
+
+name: worklog
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      # PostgreSQL 18+ images keep their data under /var/lib/postgresql.
+      - postgres-data:/var/lib/postgresql
+    networks:
+      - data
+    healthcheck:
+      # Checked over TCP on purpose: during first-time initialisation the
+      # image runs a temporary server on the Unix socket only, and that
+      # must not count as ready.
+      test: ["CMD-SHELL", "pg_isready --host 127.0.0.1 --username \"$$POSTGRES_USER\" --dbname \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  redis:
+    # Only for login rate-limiting counters: no persistence, small memory cap.
+    image: redis:8.4-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - volatile-ttl
+    environment:
+      # Read by redis-cli in the health check below.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # One-shot job: applies database migrations, then exits.
+  migrate:
+    build:
+      context: ./backend
+      target: runtime
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment: &backend-environment
+      WORKLOG_ENVIRONMENT: development
+      WORKLOG_POSTGRES_HOST: postgres
+      WORKLOG_POSTGRES_PORT: "5432"
+      WORKLOG_POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env}
+      WORKLOG_POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      WORKLOG_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      WORKLOG_REDIS_HOST: redis
+      WORKLOG_REDIS_PORT: "6379"
+      WORKLOG_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data
+
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    restart: unless-stopped
+    environment: *backend-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${WORKLOG_BACKEND_PORT:-8000}:8000"
+    networks:
+      - edge
+      - data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WORKLOG_FRONTEND_PORT:-8080}:8080"
+    networks:
+      - edge
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  edge:
+  data:
+    internal: true
+
+volumes:
+  postgres-data:

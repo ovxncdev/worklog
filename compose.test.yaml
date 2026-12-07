@@ -1,0 +1,79 @@
+# Worklog isolated test stack.
+#
+# A separate Compose project ("worklog-test") with its own network, its own
+# PostgreSQL and Redis containers and its own credentials (.env.test). It
+# shares nothing with the development stack in compose.yaml:
+#
+# - different project name, so different containers and network
+# - no named volume: PostgreSQL stores its data in memory (tmpfs), so every
+#   run starts empty and nothing survives `down`
+# - no published ports at all
+# - the tests themselves refuse to run unless WORKLOG_ENVIRONMENT is "test"
+#   and the database name is exactly "worklog_test"
+#
+# Run:
+#   docker compose --env-file .env.test -f compose.test.yaml run --rm --build tests
+#   docker compose --env-file .env.test -f compose.test.yaml down --volumes
+
+name: worklog-test
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.test}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.test}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.test}
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      # Checked over TCP on purpose: during first-time initialisation the
+      # image runs a temporary server on the Unix socket only, and that
+      # must not count as ready.
+      test: ["CMD-SHELL", "pg_isready --host 127.0.0.1 --username \"$$POSTGRES_USER\" --dbname \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  redis:
+    image: redis:8.4-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  tests:
+    build:
+      context: ./backend
+      target: test
+    environment:
+      WORKLOG_ENVIRONMENT: test
+      WORKLOG_POSTGRES_HOST: postgres
+      WORKLOG_POSTGRES_PORT: "5432"
+      WORKLOG_POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.test}
+      WORKLOG_POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.test}
+      WORKLOG_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.test}
+      WORKLOG_REDIS_HOST: redis
+      WORKLOG_REDIS_PORT: "6379"
+      WORKLOG_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+networks:
+  default:
+    internal: true
