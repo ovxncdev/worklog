@@ -1,0 +1,14 @@
+/*
+ * Worklog theme overrides.
+ *
+ * Keep this file small: Tabler's native styling is the design baseline.
+ *
+ * Tabler 1.x ships #066FD1 as its primary colour. The approved Worklog
+ * primary is #206BC4 (the classic Tabler blue), so it is set here. Tabler
+ * derives its hover, subtle and text variants from --tblr-primary, so only
+ * the base colour and its static RGB twin need overriding.
+ */
+:root {
+  --tblr-primary: #206bc4;
+  --tblr-primary-rgb: 32, 107, 196;
+}
