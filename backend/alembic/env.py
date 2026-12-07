@@ -7,6 +7,7 @@ variables, using the same settings and engine factory as the application.
 from logging.config import fileConfig
 
 from alembic import context
+from sqlalchemy import Connection
 
 import worklog.models  # noqa: F401  (registers every ORM model on Base.metadata)
 from worklog.core.config import get_settings
@@ -22,16 +23,30 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 
+def _run(connection: Connection) -> None:
+    context.configure(
+        connection=connection,
+        target_metadata=target_metadata,
+        compare_type=True,
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
 def run_migrations_online() -> None:
+    # A caller may hand over an open connection through
+    # ``config.attributes["connection"]``. The test suite does this so that
+    # migrations run on the very connection it has just verified is the
+    # test database. The caller then owns the transaction and commits it.
+    supplied: Connection | None = config.attributes.get("connection")
+    if supplied is not None:
+        _run(supplied)
+        return
+
     engine = create_db_engine(get_settings())
     with engine.connect() as connection:
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+        _run(connection)
+        connection.commit()
     engine.dispose()
 
 

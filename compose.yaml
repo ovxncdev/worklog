@@ -82,6 +82,11 @@ services:
       WORKLOG_REDIS_HOST: redis
       WORKLOG_REDIS_PORT: "6379"
       WORKLOG_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      WORKLOG_JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env (run scripts\New-EnvFiles.ps1)}
+      # The only peer whose X-Real-IP header is believed: our own Nginx.
+      # Requests sent straight to the published backend port come from a
+      # different address, so their forwarding headers are ignored.
+      WORKLOG_TRUSTED_PROXY_HOSTS: frontend
     depends_on:
       postgres:
         condition: service_healthy

@@ -22,10 +22,16 @@ def test_api_docs_are_not_served_in_production(offline_settings: Settings):
         assert client.get("/api/health/live").status_code == 200
 
 
-def test_only_infrastructure_routes_exist_so_far(offline_client: TestClient):
+def test_exactly_the_expected_routes_exist(offline_client: TestClient):
     paths = set(offline_client.get("/api/openapi.json").json()["paths"])
 
-    assert paths == {"/api/health/live", "/api/health/ready"}
+    assert paths == {
+        "/api/health/live",
+        "/api/health/ready",
+        "/api/auth/register",
+        "/api/auth/login",
+        "/api/auth/me",
+    }
 
 
 @pytest.mark.parametrize("module", ["auth", "tasks", "analytics", "forecasting"])

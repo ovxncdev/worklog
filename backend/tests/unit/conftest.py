@@ -29,6 +29,7 @@ def offline_settings() -> Settings:
         redis_host="127.0.0.1",
         redis_port=UNREACHABLE_PORT,
         redis_password=secrets.token_hex(16),
+        jwt_secret=secrets.token_hex(32),
     )
 
 

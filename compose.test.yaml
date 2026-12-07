@@ -68,6 +68,7 @@ services:
       WORKLOG_REDIS_HOST: redis
       WORKLOG_REDIS_PORT: "6379"
       WORKLOG_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+      WORKLOG_JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.test (run scripts\New-EnvFiles.ps1)}
     depends_on:
       postgres:
         condition: service_healthy

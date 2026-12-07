@@ -16,19 +16,21 @@ def test_upgrade_creates_the_schema(migrated_engine: Engine):
 
 
 def test_downgrade_removes_the_schema_and_upgrade_restores_it(
-    migrated_engine: Engine, alembic_config: Config
+    migrated_engine: Engine, run_alembic
 ):
-    command.downgrade(alembic_config, "base")
+    # run_alembic verifies the connection is on worklog_test before each
+    # command, so this table-dropping downgrade can only hit the test database.
+    run_alembic(lambda config: command.downgrade(config, "base"))
     assert table_names(migrated_engine) == {"alembic_version"}
 
-    command.upgrade(alembic_config, "head")
+    run_alembic(lambda config: command.upgrade(config, "head"))
     assert table_names(migrated_engine) == {"alembic_version", "users", "tasks"}
 
 
-def test_models_and_migrations_agree(migrated_engine: Engine, alembic_config: Config):
+def test_models_and_migrations_agree(migrated_engine: Engine, run_alembic):
     # Raises if autogenerate would produce any change, meaning a model was
     # edited without a matching migration.
-    command.check(alembic_config)
+    run_alembic(command.check)
 
 
 def test_there_is_a_single_migration_head(alembic_config: Config):

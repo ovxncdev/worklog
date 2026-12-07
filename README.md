@@ -5,13 +5,13 @@ A task management and predictive analytics application.
 - `frontend/`  React, TypeScript, Vite and Tabler UI. See `frontend/README.md`.
 - `backend/`   Python 3.11, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL, Redis.
 
-Current backend state: **M3.2 — database models and migrations.** The
-`users` and `tasks` tables exist, with their constraints and indexes, and
-are created by an Alembic migration. See
-[docs/database-schema.md](docs/database-schema.md). There is still no
-authentication and no task, analytics or forecasting endpoint: the only
-routes are the health checks. The frontend still runs on its mock data and
-does not call the API.
+Current backend state: **M3.3 — authentication and security.** Users can
+register, log in and fetch their own account. Passwords are hashed with
+Argon2id, sessions are 30-minute JWT access tokens, and failed logins are
+rate limited through Redis. See [docs/security.md](docs/security.md) and
+[docs/database-schema.md](docs/database-schema.md). There are no task,
+analytics or forecasting endpoints yet, and the frontend still runs on its
+mock data and does not call the API.
 
 ## Architecture
 
@@ -57,12 +57,15 @@ backend/
 │   │   ├── config.py       Pydantic settings from WORKLOG_* variables
 │   │   ├── database.py     Declarative Base, engine, session dependency
 │   │   ├── models.py       Shared columns: UUID primary key, timestamps
-│   │   └── redis.py        Redis client (rate limiting only)
+│   │   ├── redis.py        Redis client (rate limiting only)
+│   │   └── client_ip.py    Client address; which proxy headers to believe
 │   ├── api/
 │   │   ├── router.py       Root router mounted at /api
 │   │   └── health.py       /api/health/live and /api/health/ready
 │   └── modules/            One package per business module
-│       ├── auth/           models.py: User
+│       ├── auth/           User model, schemas, router, service,
+│       │                   repository, security (Argon2id, JWT),
+│       │                   rate_limit (Redis), dependencies (CurrentUser)
 │       ├── tasks/          models.py: Task, TaskStatus, TaskPriority
 │       ├── analytics/      (empty)
 │       └── forecasting/    (empty)
@@ -94,6 +97,9 @@ Design choices in this milestone:
 | --- | --- | --- |
 | `GET /api/health/live` | Is the process running? Touches no dependency. | 200 |
 | `GET /api/health/ready` | Can it serve requests? Checks PostgreSQL and Redis. | 200, or 503 naming the failed check |
+| `POST /api/auth/register` | Create an account. | 201, 409, 422 |
+| `POST /api/auth/login` | Exchange credentials for a 30-minute access token. | 200, 401, 429, 503 |
+| `GET /api/auth/me` | The signed-in account. Needs `Authorization: Bearer`. | 200, 401 |
 | `GET /api/docs` | Interactive API documentation. Disabled when `WORKLOG_ENVIRONMENT=production`. | 200 |
 
 ## Configuration and secrets
@@ -119,6 +125,10 @@ number generator, as 64 hex characters. The script never overwrites an
 existing file: PostgreSQL stores its password in the data volume on first
 start, so a regenerated `.env` would no longer match the database.
 
+Run the same command again after an update that introduces a new secret
+(M3.3 added `JWT_SECRET`). For a file that already exists it only appends
+the secrets that are missing and leaves every existing line untouched.
+
 Manual alternative: copy `.env.example` to `.env`, then generate each value
 with the command below and paste it in. Repeat for `.env.test`, with
 `POSTGRES_DB=worklog_test`.
@@ -140,10 +150,14 @@ PostgreSQL as well, or delete the development database with
 | `POSTGRES_DB`, `POSTGRES_USER` | postgres, backend | |
 | `POSTGRES_PASSWORD` | postgres, backend | Secret, required |
 | `REDIS_PASSWORD` | redis, backend | Secret, required |
+| `JWT_SECRET` | backend | Secret, required, at least 32 bytes. Signs access tokens |
 
 Compose passes these to the backend as `WORKLOG_POSTGRES_*`,
-`WORKLOG_REDIS_*` and `WORKLOG_ENVIRONMENT`, which is what
-`backend/src/worklog/core/config.py` reads.
+`WORKLOG_REDIS_*`, `WORKLOG_JWT_SECRET` and `WORKLOG_ENVIRONMENT`, which is
+what `backend/src/worklog/core/config.py` reads. Compose also sets
+`WORKLOG_TRUSTED_PROXY_HOSTS=frontend`, so the backend believes the
+`X-Real-IP` header only from the Nginx container. Token lifetime and the
+rate limits have defaults in `config.py` and can be overridden the same way.
 
 ## Running the development stack
 
@@ -192,9 +206,16 @@ How the test database is kept apart from development data:
   (`worklog_test`).
 - No published ports.
 - The integration tests refuse to run unless `WORKLOG_ENVIRONMENT` is `test`
-  and the database name is exactly `worklog_test`.
+  and the configured database name is exactly `worklog_test`.
+- Before anything destructive (migrations, truncation, test writes) the
+  suite also asks PostgreSQL which database the connection is really on,
+  with `SELECT current_database()`, and aborts unless it is `worklog_test`.
+  Alembic is given that same verified connection instead of opening its own.
 - Schema tests build the database with the real migrations, and each test
   runs inside a transaction that is rolled back, so no rows are left behind.
+- API tests commit real transactions, so they empty the tables and delete
+  their own rate-limit keys before and after each test. They never run
+  `FLUSHDB`.
 
 ## Migrations
 

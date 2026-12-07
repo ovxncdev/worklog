@@ -31,6 +31,7 @@ def set_required(monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("WORKLOG_POSTGRES_PASSWORD", postgres_password)
     monkeypatch.setenv("WORKLOG_REDIS_PASSWORD", redis_password)
+    monkeypatch.setenv("WORKLOG_JWT_SECRET", secrets.token_hex(32))
     return postgres_password, redis_password
 
 
@@ -48,7 +49,8 @@ def test_settings_are_read_from_prefixed_environment(clean_env):
 
 
 @pytest.mark.parametrize(
-    "missing", ["WORKLOG_POSTGRES_PASSWORD", "WORKLOG_REDIS_PASSWORD"]
+    "missing",
+    ["WORKLOG_POSTGRES_PASSWORD", "WORKLOG_REDIS_PASSWORD", "WORKLOG_JWT_SECRET"],
 )
 def test_secrets_have_no_default(clean_env, missing):
     set_required(clean_env)
@@ -87,3 +89,42 @@ def test_unknown_environment_name_is_rejected(clean_env):
 
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_jwt_secret_is_masked_when_settings_are_printed(clean_env):
+    set_required(clean_env)
+    jwt_secret = secrets.token_hex(32)
+    clean_env.setenv("WORKLOG_JWT_SECRET", jwt_secret)
+
+    settings = Settings()
+
+    assert jwt_secret not in f"{settings!r} {settings}"
+    assert settings.jwt_secret.get_secret_value() == jwt_secret
+
+
+def test_short_jwt_secret_is_rejected(clean_env):
+    set_required(clean_env)
+    clean_env.setenv("WORKLOG_JWT_SECRET", "x" * 31)
+
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_security_defaults(clean_env):
+    set_required(clean_env)
+
+    settings = Settings()
+
+    assert settings.access_token_minutes == 30
+    assert settings.login_failure_window_minutes == 15
+    assert settings.login_max_failures_per_account == 5
+    assert settings.login_max_failures_per_ip == 20
+    # No forwarding header is trusted unless a proxy is explicitly listed.
+    assert settings.trusted_proxies == ()
+
+
+def test_trusted_proxies_are_parsed_from_a_comma_separated_list(clean_env):
+    set_required(clean_env)
+    clean_env.setenv("WORKLOG_TRUSTED_PROXY_HOSTS", " frontend , 10.0.0.5,, ")
+
+    assert Settings().trusted_proxies == ("frontend", "10.0.0.5")

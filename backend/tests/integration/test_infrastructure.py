@@ -1,9 +1,7 @@
 import uuid
-from pathlib import Path
 
 import pytest
 from alembic import command
-from alembic.config import Config
 from fastapi.testclient import TestClient
 from redis import Redis
 from sqlalchemy import Engine, inspect, text
@@ -13,8 +11,6 @@ from worklog.core.database import is_database_available
 from worklog.core.redis import is_redis_available
 
 pytestmark = pytest.mark.integration
-
-BACKEND_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_database_accepts_queries(engine: Engine):
@@ -63,11 +59,9 @@ def test_readiness_is_ok_with_real_services(client: TestClient):
     }
 
 
-def test_migrations_apply_cleanly(engine: Engine):
-    config = Config(str(BACKEND_ROOT / "alembic.ini"))
-
-    command.upgrade(config, "head")
+def test_migrations_apply_cleanly(engine: Engine, run_alembic):
+    run_alembic(lambda config: command.upgrade(config, "head"))
     # Fails if the models and the migrations have drifted apart.
-    command.check(config)
+    run_alembic(command.check)
 
     assert "alembic_version" in inspect(engine).get_table_names()
