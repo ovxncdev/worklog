@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, HTTPException, status
 
+from worklog.api.errors import UNAUTHORIZED, VALIDATION_ERROR, ErrorResponse
 from worklog.modules.auth import service
 from worklog.modules.auth.dependencies import (
     AppSettings,
@@ -21,7 +22,7 @@ from worklog.modules.auth.schemas import (
     UserResponse,
 )
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(prefix="/auth", tags=["auth"], responses=VALIDATION_ERROR)
 
 # One message for every way a login can fail, so the response never reveals
 # whether the email address is registered.
@@ -31,7 +32,13 @@ INVALID_CREDENTIALS = "Incorrect email address or password."
 @router.post(
     "/register",
     status_code=status.HTTP_201_CREATED,
-    responses={status.HTTP_409_CONFLICT: {"description": "Email already registered"}},
+    summary="Create an account",
+    responses={
+        status.HTTP_409_CONFLICT: {
+            "model": ErrorResponse,
+            "description": "Email already registered",
+        }
+    },
 )
 def register(body: RegisterRequest, session: DatabaseSession) -> UserResponse:
     try:
@@ -46,13 +53,19 @@ def register(body: RegisterRequest, session: DatabaseSession) -> UserResponse:
 
 @router.post(
     "/login",
+    summary="Exchange credentials for an access token",
     responses={
-        status.HTTP_401_UNAUTHORIZED: {"description": "Invalid credentials"},
+        status.HTTP_401_UNAUTHORIZED: {
+            "model": ErrorResponse,
+            "description": "Invalid credentials",
+        },
         status.HTTP_429_TOO_MANY_REQUESTS: {
-            "description": "Too many failed attempts; see the Retry-After header"
+            "model": ErrorResponse,
+            "description": "Too many failed attempts; see the Retry-After header",
         },
         status.HTTP_503_SERVICE_UNAVAILABLE: {
-            "description": "Rate limiter unavailable; login is refused"
+            "model": ErrorResponse,
+            "description": "Rate limiter unavailable; login is refused",
         },
     },
 )
@@ -93,6 +106,6 @@ def login(
     return TokenResponse(access_token=token.value, expires_in=token.expires_in_seconds)
 
 
-@router.get("/me")
+@router.get("/me", summary="The signed-in account", responses=UNAUTHORIZED)
 def me(user: CurrentUser) -> UserResponse:
     return UserResponse.model_validate(user)

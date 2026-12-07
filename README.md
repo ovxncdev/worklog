@@ -5,13 +5,14 @@ A task management and predictive analytics application.
 - `frontend/`  React, TypeScript, Vite and Tabler UI. See `frontend/README.md`.
 - `backend/`   Python 3.11, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL, Redis.
 
-Current backend state: **M3.3 — authentication and security.** Users can
-register, log in and fetch their own account. Passwords are hashed with
-Argon2id, sessions are 30-minute JWT access tokens, and failed logins are
-rate limited through Redis. See [docs/security.md](docs/security.md) and
-[docs/database-schema.md](docs/database-schema.md). There are no task,
-analytics or forecasting endpoints yet, and the frontend still runs on its
-mock data and does not call the API.
+Current backend state: **M3.4 — task CRUD and ownership.** Signed-in users
+can create, list, read, update and delete their own tasks, with search,
+filtering, sorting and pagination. Every task query is scoped to its owner
+in SQL. The contract is in [Tasks API](#tasks-api) below and, interactively,
+at `/api/docs`. See also [docs/security.md](docs/security.md) and
+[docs/database-schema.md](docs/database-schema.md). There are no
+statistics, analytics or forecasting endpoints yet, and the frontend still
+runs on its mock data and does not call the API.
 
 ## Architecture
 
@@ -61,12 +62,14 @@ backend/
 │   │   └── client_ip.py    Client address; which proxy headers to believe
 │   ├── api/
 │   │   ├── router.py       Root router mounted at /api
+│   │   ├── errors.py       Standard error format and exception handlers
 │   │   └── health.py       /api/health/live and /api/health/ready
 │   └── modules/            One package per business module
 │       ├── auth/           User model, schemas, router, service,
 │       │                   repository, security (Argon2id, JWT),
 │       │                   rate_limit (Redis), dependencies (CurrentUser)
-│       ├── tasks/          models.py: Task, TaskStatus, TaskPriority
+│       ├── tasks/          Task model, schemas, router, service,
+│       │                   repository (every query scoped to an owner)
 │       ├── analytics/      (empty)
 │       └── forecasting/    (empty)
 └── tests/
@@ -100,7 +103,138 @@ Design choices in this milestone:
 | `POST /api/auth/register` | Create an account. | 201, 409, 422 |
 | `POST /api/auth/login` | Exchange credentials for a 30-minute access token. | 200, 401, 429, 503 |
 | `GET /api/auth/me` | The signed-in account. Needs `Authorization: Bearer`. | 200, 401 |
+| `POST /api/tasks` | Create a task. | 201, 401, 422 |
+| `GET /api/tasks` | List, search, filter, sort and page your tasks. | 200, 401, 422 |
+| `GET /api/tasks/{id}` | One task. | 200, 401, 404, 422 |
+| `PATCH /api/tasks/{id}` | Change some fields of a task. | 200, 401, 404, 422 |
+| `DELETE /api/tasks/{id}` | Delete a task. | 204, 401, 404, 422 |
 | `GET /api/docs` | Interactive API documentation. Disabled when `WORKLOG_ENVIRONMENT=production`. | 200 |
+
+## Tasks API
+
+All task endpoints need `Authorization: Bearer <token>` from
+`POST /api/auth/login`. The same contract, with schemas and a "Try it out"
+button, is served by Swagger UI at http://127.0.0.1:8080/api/docs (use
+**Authorize** to paste the token).
+
+### The task object
+
+```json
+{
+  "id": "0b8f4a52-6a56-4c0e-9d5b-0e1f0c7a9a11",
+  "title": "Write the project report",
+  "description": "Cover methodology and results.",
+  "status": "in-progress",
+  "priority": "high",
+  "created_at": "2026-12-07T15:04:05.123456Z",
+  "updated_at": "2026-12-07T15:10:42.654321Z",
+  "completed_at": null
+}
+```
+
+| Field | Type | Set by | Rules |
+| --- | --- | --- | --- |
+| `id` | UUID | server | |
+| `title` | string | client | Required. Trimmed; 1 to 200 characters |
+| `description` | string or null | client | Up to 10,000 characters. Blank is stored as null |
+| `status` | string | client | `todo` (default), `in-progress`, `done` |
+| `priority` | string | client | `low`, `medium` (default), `high` |
+| `created_at` | UTC timestamp | server | |
+| `updated_at` | UTC timestamp | server | Changes whenever the task changes |
+| `completed_at` | UTC timestamp or null | server | Present exactly when `status` is `done` |
+
+The owner is not part of the object: it is always the signed-in user.
+
+### Endpoints
+
+**`POST /api/tasks`** creates a task. Body: `title`, and optionally
+`description`, `status`, `priority`. Returns `201` with the task and a
+`Location` header.
+
+**`GET /api/tasks`** returns one page of your tasks:
+
+```json
+{ "items": [ ... ], "total": 37, "page": 1, "page_size": 10, "pages": 4 }
+```
+
+| Query parameter | Default | Allowed |
+| --- | --- | --- |
+| `search` | none | Up to 200 characters. Case-insensitive match anywhere in the title; `%` and `_` are literal |
+| `status` | none | `todo`, `in-progress`, `done` |
+| `priority` | none | `low`, `medium`, `high` |
+| `sort` | `created_at` | `created_at`, `updated_at`, `completed_at`, `title`, `status`, `priority` |
+| `order` | `desc` | `asc`, `desc` |
+| `page` | `1` | 1 to 10,000 |
+| `page_size` | `10` | 1 to 100 |
+
+- Search and filters combine with AND. `total` and `pages` count the
+  matches, not all tasks.
+- `status` and `priority` sort in workflow order (todo, in-progress, done;
+  low, medium, high), not alphabetically. `title` sorts case-insensitively.
+  With `completed_at`, unfinished tasks come last in both directions.
+- Ordering is deterministic: ties are broken by `created_at` (newest
+  first) and then by `id`, so paging never repeats or skips a task.
+- A page past the end returns `200` with empty `items`.
+- Unknown query parameters are rejected with `422`.
+
+**`GET /api/tasks/{id}`** returns one task.
+
+**`PATCH /api/tasks/{id}`** changes the fields you send and leaves the rest.
+At least one field is required. `title`, `status` and `priority` cannot be
+null; `description` can be set to null to clear it.
+
+**`DELETE /api/tasks/{id}`** returns `204` with no body.
+
+### Rules
+
+- **Ownership.** A task that belongs to someone else is treated exactly
+  like one that does not exist: `404` `{"detail": "Task not found."}`, for
+  read, update and delete alike. The check is part of the SQL `WHERE`
+  clause, not a comparison made after loading the row.
+- **Server-managed fields.** `id`, `owner_id`, `created_at`, `updated_at`
+  and `completed_at` cannot be sent in a create or update body. Any of
+  them, or any unknown field, rejects the whole request with `422`
+  (`extra_forbidden`); nothing is partially applied.
+- **Completion time.** `completed_at` follows `status`:
+
+  | Change | `completed_at` |
+  | --- | --- |
+  | Created as `done`, or becomes `done` | Set to the current time |
+  | Already `done` and edited (any field, or `status: done` again) | Kept unchanged |
+  | Moves from `done` to `todo` or `in-progress` | Cleared |
+  | Completed again after reopening | Set to the new current time |
+
+- **Transactions.** Each request is one database transaction. Updates and
+  deletes lock the row first, so two simultaneous changes to one task are
+  applied one after the other.
+
+### Errors
+
+Every error from every endpoint has the same shape.
+
+| Status | Body | When |
+| --- | --- | --- |
+| `401` | `{"detail": "Not authenticated."}` | No token, or an invalid or expired one. Checked before validation |
+| `404` | `{"detail": "Task not found."}` | No such task for this user |
+| `422` | `{"detail": [{"loc": ["body", "title"], "type": "...", "msg": "..."}]}` | Invalid body, query parameter or id. One entry per problem; submitted values are never echoed |
+| `429`, `503` | `{"detail": "..."}` | Login only; see [docs/security.md](docs/security.md) |
+| `500` | `{"detail": "Internal server error."}` | Unexpected failure. Details go to the server log only |
+
+### Example (PowerShell)
+
+```powershell
+$api = "http://127.0.0.1:8080/api"
+$login = @{ email = "me@example.com"; password = "<your-password>" } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "$api/auth/login" -ContentType "application/json" -Body $login).access_token
+$auth = @{ Authorization = "Bearer $token" }
+
+$task = Invoke-RestMethod -Method Post -Uri "$api/tasks" -Headers $auth -ContentType "application/json" `
+  -Body (@{ title = "Write the report"; priority = "high" } | ConvertTo-Json)
+Invoke-RestMethod -Method Patch -Uri "$api/tasks/$($task.id)" -Headers $auth -ContentType "application/json" `
+  -Body (@{ status = "done" } | ConvertTo-Json)
+Invoke-RestMethod -Uri "$api/tasks?status=done&sort=completed_at&order=desc" -Headers $auth
+Invoke-RestMethod -Method Delete -Uri "$api/tasks/$($task.id)" -Headers $auth
+```
 
 ## Configuration and secrets
 

@@ -31,6 +31,8 @@ def test_exactly_the_expected_routes_exist(offline_client: TestClient):
         "/api/auth/register",
         "/api/auth/login",
         "/api/auth/me",
+        "/api/tasks",
+        "/api/tasks/{task_id}",
     }
 
 
@@ -41,3 +43,37 @@ def test_business_module_packages_exist(module: str):
 
 def test_exactly_the_expected_tables_are_defined():
     assert set(Base.metadata.tables) == {"users", "tasks"}
+
+
+def test_task_routes_expose_exactly_the_crud_methods(offline_client: TestClient):
+    paths = offline_client.get("/api/openapi.json").json()["paths"]
+
+    assert set(paths["/api/tasks"]) == {"get", "post"}
+    assert set(paths["/api/tasks/{task_id}"]) == {"get", "patch", "delete"}
+
+
+def test_every_task_route_is_documented_as_requiring_a_bearer_token(
+    offline_client: TestClient,
+):
+    paths = offline_client.get("/api/openapi.json").json()["paths"]
+
+    for path in ("/api/tasks", "/api/tasks/{task_id}"):
+        for method, operation in paths[path].items():
+            assert operation["security"] == [{"HTTPBearer": []}], (path, method)
+            assert "401" in operation["responses"], (path, method)
+            assert "422" in operation["responses"], (path, method)
+
+
+def test_documented_errors_use_the_standard_error_models(offline_client: TestClient):
+    spec = offline_client.get("/api/openapi.json").json()
+
+    def model(path: str, method: str, status: str) -> str:
+        response = spec["paths"][path][method]["responses"][status]
+        return response["content"]["application/json"]["schema"]["$ref"].split("/")[-1]
+
+    assert model("/api/tasks/{task_id}", "get", "404") == "ErrorResponse"
+    assert model("/api/tasks/{task_id}", "patch", "401") == "ErrorResponse"
+    assert model("/api/tasks", "post", "422") == "ValidationErrorResponse"
+    assert model("/api/auth/login", "post", "429") == "ErrorResponse"
+    # FastAPI's own validation error schema, which echoes input, is not used.
+    assert "HTTPValidationError" not in spec["components"]["schemas"]

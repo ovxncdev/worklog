@@ -159,6 +159,28 @@ per-IP limit therefore behaves as one shared bucket. Behind a real load
 balancer in production, Nginx would need `real_ip` configured for that
 balancer before per-IP limiting distinguishes real clients.
 
+## Task ownership
+
+Code: `backend/src/worklog/modules/tasks/`.
+
+- **The owner is never taken from the request.** It is the authenticated
+  user's id. The request models do not have an `owner_id` field, and
+  unknown fields are rejected, so sending one is a `422`.
+- **Ownership is enforced in SQL.** Every query in the tasks repository is
+  built from one base statement that includes
+  `WHERE tasks.owner_id = :authenticated_user`. There is no function that
+  loads a task by id alone, so a missing check in a caller cannot expose
+  another user's row: the database never returns it.
+- **`404`, not `403`, for someone else's task.** The response is identical
+  to the one for an id that does not exist, so task ids cannot be probed
+  to learn what other users have.
+- **Authentication is checked before validation.** An anonymous request
+  gets `401` whatever its body or query string contains.
+- **Search input is always a bound parameter**, with `%`, `_` and `\`
+  escaped so they match literally. It is never built into the SQL text.
+- **Page size is capped at 100** and the page number at 10,000, so a
+  request cannot ask the database for an unbounded result.
+
 ## Known limitations
 
 - **Account lockout can be used against a user.** Anyone who knows an
@@ -196,3 +218,7 @@ balancer before per-IP limiting distinguishes real clients.
 | Rate limiting against real Redis | `tests/integration/test_login_rate_limit.py` |
 | Redis outage behaviour | `tests/integration/test_redis_outage.py` |
 | Test-database guard | `tests/integration/test_database_guard.py` |
+| Task CRUD, validation, authentication, completion time | `tests/integration/test_tasks_api.py` |
+| Cross-user access prevention | `tests/integration/test_tasks_ownership.py` |
+| Search, filters, sorting, pagination | `tests/integration/test_tasks_listing.py` |
+| Standard error format | `tests/unit/test_errors.py` |
