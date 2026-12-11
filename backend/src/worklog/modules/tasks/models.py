@@ -83,11 +83,11 @@ class Task(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         # Serves "this user's tasks, newest first", the main list query.
         # Its leading column also covers lookups by the foreign key alone.
-        #
-        # An index on (owner_id, completed_at) is deliberately NOT created
-        # yet. It is reserved for the M5 performance benchmark, so its
-        # effect on the analytics queries can be measured before and after.
         Index("ix_tasks_owner_id_created_at", "owner_id", "created_at"),
+        # Serves "this user's completions in a date range", the forecast's
+        # daily counting query. Added in M5, after measuring the forecast
+        # without it (see docs/forecast-performance.md).
+        Index("ix_tasks_owner_id_completed_at", "owner_id", "completed_at"),
     )
 
     owner_id: Mapped[uuid.UUID] = mapped_column(

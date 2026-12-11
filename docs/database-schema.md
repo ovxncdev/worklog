@@ -8,7 +8,9 @@ if the two ever disagree.
 - Models: `backend/src/worklog/modules/auth/models.py` (`User`) and
   `backend/src/worklog/modules/tasks/models.py` (`Task`)
 - Shared columns: `backend/src/worklog/core/models.py`
-- Migration: `backend/alembic/versions/20261207_0846_98a550ccac49_create_users_and_tasks.py`
+- Migrations, in `backend/alembic/versions/`:
+  `20261207_0846_98a550ccac49_create_users_and_tasks.py` and
+  `20261207_2351_c41d7e9a2b60_add_tasks_owner_completed_at_index.py`
 
 ```
 users 1 ──────< tasks
@@ -58,6 +60,7 @@ users 1 ──────< tasks
 | `ck_tasks_completed_at_matches_status` | `completed_at` is set if and only if `status = 'done'` |
 | `ck_tasks_completed_at_not_before_created_at` | `completed_at >= created_at` |
 | `ix_tasks_owner_id_created_at` | Index on `(owner_id, created_at)` |
+| `ix_tasks_owner_id_completed_at` | Index on `(owner_id, completed_at)`; added by the second migration |
 
 `varchar(200)` enforces the maximum title length.
 
@@ -113,10 +116,12 @@ deactivation, which keeps the data, is what `is_active` is for.
 user's tasks ordered by creation date; its leading column also covers
 lookups by `owner_id` alone, including the cascade on user deletion.
 
-An index on `(owner_id, completed_at)` is **deliberately not created yet**.
-It is reserved for the performance milestone, where the analytics queries
-will be measured before and after adding it. Two tests assert that it does
-not exist, so it cannot be added by accident before the benchmark.
+`ix_tasks_owner_id_completed_at` on `(owner_id, completed_at)` serves the
+forecast's query, one user's completions inside a date range, and can
+answer it from the index alone. It was added in M5 by its own migration
+(`c41d7e9a2b60`), after the forecast had been benchmarked without it; see
+[forecast-performance.md](forecast-performance.md). Its cost is a little
+extra work on every insert and every change of `completed_at`.
 
 **Models reference each other by name.** `Task.owner` and `User.tasks`
 cross the module boundary. Each side names the other class as a string, and

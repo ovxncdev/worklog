@@ -33,6 +33,9 @@ def test_exactly_the_expected_routes_exist(offline_client: TestClient):
         "/api/auth/me",
         "/api/tasks",
         "/api/tasks/{task_id}",
+        "/api/stats",
+        "/api/analytics",
+        "/api/forecast",
     }
 
 
@@ -52,12 +55,19 @@ def test_task_routes_expose_exactly_the_crud_methods(offline_client: TestClient)
     assert set(paths["/api/tasks/{task_id}"]) == {"get", "patch", "delete"}
 
 
-def test_every_task_route_is_documented_as_requiring_a_bearer_token(
+def test_every_data_route_is_documented_as_requiring_a_bearer_token(
     offline_client: TestClient,
 ):
     paths = offline_client.get("/api/openapi.json").json()["paths"]
 
-    for path in ("/api/tasks", "/api/tasks/{task_id}"):
+    protected = (
+        "/api/tasks",
+        "/api/tasks/{task_id}",
+        "/api/stats",
+        "/api/analytics",
+        "/api/forecast",
+    )
+    for path in protected:
         for method, operation in paths[path].items():
             assert operation["security"] == [{"HTTPBearer": []}], (path, method)
             assert "401" in operation["responses"], (path, method)

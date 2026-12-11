@@ -4,7 +4,9 @@ import { Link } from 'react-router'
 
 import { usePageTitle } from '../components/layout/usePageTitle'
 import { useAuth } from '../features/auth/authContext'
+import { describeAuthError } from '../features/auth/authMessages'
 import { AuthError } from '../features/auth/authService'
+import type { AuthField } from '../features/auth/authService'
 import { EmailField } from '../features/auth/components/EmailField'
 import { PasswordField } from '../features/auth/components/PasswordField'
 import {
@@ -24,15 +26,23 @@ export function RegisterPage() {
   const [showErrors, setShowErrors] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  /** The address the service last refused as already registered. */
-  const [takenEmail, setTakenEmail] = useState<string | null>(null)
+  /**
+   * What the server refused on the last attempt, and for which values. A
+   * message is shown under a field only until that field is edited.
+   */
+  const [rejected, setRejected] = useState<{
+    values: Record<AuthField, string>
+    errors: Partial<Record<AuthField, string>>
+  } | null>(null)
 
-  const emailError =
-    validateEmail(email) ??
-    (takenEmail !== null && email === takenEmail
-      ? 'An account with this email address already exists.'
-      : null)
-  const passwordError = validateNewPassword(password)
+  const serverError = (field: AuthField, value: string) =>
+    rejected && rejected.values[field] === value
+      ? (rejected.errors[field] ?? null)
+      : null
+
+  const emailError = validateEmail(email) ?? serverError('email', email)
+  const passwordError =
+    validateNewPassword(password) ?? serverError('password', password)
   const confirmationError = validatePasswordConfirmation(password, confirmation)
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -49,10 +59,20 @@ export function RegisterPage() {
       await register({ email, password })
     } catch (error) {
       setIsSubmitting(false)
+      const values = { email, password }
       if (error instanceof AuthError && error.code === 'email_taken') {
-        setTakenEmail(email)
+        setRejected({
+          values,
+          errors: { email: describeAuthError(error, 'registration') },
+        })
+      } else if (
+        error instanceof AuthError &&
+        error.code === 'invalid_input' &&
+        Object.keys(error.fieldErrors).length > 0
+      ) {
+        setRejected({ values, errors: error.fieldErrors })
       } else {
-        setFormError('The account could not be created. Please try again.')
+        setFormError(describeAuthError(error, 'registration'))
       }
     }
   }

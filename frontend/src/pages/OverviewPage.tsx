@@ -1,74 +1,93 @@
-import { useMemo } from 'react'
 import { Link } from 'react-router'
 
 import { PageBody } from '../components/layout/PageBody'
 import { PageHeader } from '../components/layout/PageHeader'
+import { QueryContent } from '../components/ui/QueryContent'
 import { StatCard } from '../components/ui/StatCard'
-import {
-  completionsByDay,
-  countByStatus,
-  formatDuration,
-  summarizeTasks,
-} from '../features/analytics/taskStats'
+import { useAnalytics, useStats } from '../features/analytics/analyticsQueries'
 import { CompletionHistoryChart } from '../features/analytics/components/CompletionHistoryChart'
 import { StatusDonutChart } from '../features/analytics/components/StatusDonutChart'
+import { formatDurationSeconds } from '../features/analytics/formatDuration'
 import { RecentTasksTable } from '../features/overview/components/RecentTasksTable'
-import { sortTasks } from '../features/tasks/taskList'
-import { useTasks } from '../features/tasks/tasksContext'
+import type { TaskListRequest } from '../features/tasks/taskList'
+import { useTaskList } from '../features/tasks/taskQueries'
+import { describeError } from '../lib/api/errorMessage'
 
 const HISTORY_DAYS = 30
-const RECENT_TASK_COUNT = 5
+const CHART_HEIGHT = 240
+
+const recentTasksRequest: TaskListRequest = {
+  filters: { search: '', status: 'all', priority: 'all' },
+  sort: { key: 'createdAt', direction: 'desc' },
+  page: 1,
+  pageSize: 5,
+}
 
 const wholeNumber = new Intl.NumberFormat('en-CA')
+const NO_VALUE = '—'
 
 export function OverviewPage() {
-  const { tasks } = useTasks()
+  // Three independent requests. Each card shows its own loading and error
+  // state, so one slow or failed request does not blank the whole page.
+  // All of them are refetched after any task is created, changed or deleted.
+  const stats = useStats()
+  const analytics = useAnalytics(HISTORY_DAYS)
+  const recentTasks = useTaskList(recentTasksRequest)
 
-  // Everything below is derived from the shared task records, so it updates
-  // whenever a task is created, edited, completed or deleted.
-  const summary = useMemo(() => summarizeTasks(tasks), [tasks])
-  const statusCounts = useMemo(() => countByStatus(tasks), [tasks])
-  const history = useMemo(() => completionsByDay(tasks, HISTORY_DAYS), [tasks])
-  const recentTasks = useMemo(
-    () =>
-      sortTasks(tasks, { key: 'createdAt', direction: 'desc' }).slice(
-        0,
-        RECENT_TASK_COUNT,
-      ),
-    [tasks],
-  )
+  const summary = stats.data
+  const isStatsLoading = stats.isPending
+  const count = (value: number | undefined) =>
+    value === undefined ? NO_VALUE : wholeNumber.format(value)
 
   return (
     <>
       <PageHeader title="Overview" />
       <PageBody>
+        {stats.isError && !summary && (
+          <div className="alert alert-danger d-flex align-items-center" role="alert">
+            <div>
+              The statistics could not be loaded. {describeError(stats.error)}
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm ms-auto"
+              onClick={() => void stats.refetch()}
+            >
+              Try again
+            </button>
+          </div>
+        )}
         <div className="row row-deck row-cards">
           <div className="col-sm-6 col-lg-3">
             <StatCard
               label="Total tasks"
-              value={wholeNumber.format(summary.total)}
+              value={count(summary?.totalTasks)}
+              isLoading={isStatsLoading}
             />
           </div>
           <div className="col-sm-6 col-lg-3">
             <StatCard
               label="Completed tasks"
-              value={wholeNumber.format(summary.completed)}
+              value={count(summary?.completedTasks)}
+              isLoading={isStatsLoading}
             />
           </div>
           <div className="col-sm-6 col-lg-3">
             <StatCard
               label="Pending tasks"
-              value={wholeNumber.format(summary.pending)}
+              value={count(summary?.pendingTasks)}
+              isLoading={isStatsLoading}
             />
           </div>
           <div className="col-sm-6 col-lg-3">
             <StatCard
               label="Average completion time"
               value={
-                summary.averageCompletionMs === null
-                  ? '—'
-                  : formatDuration(summary.averageCompletionMs)
+                summary?.averageCompletionSeconds == null
+                  ? NO_VALUE
+                  : formatDurationSeconds(summary.averageCompletionSeconds)
               }
+              isLoading={isStatsLoading}
             />
           </div>
 
@@ -83,7 +102,13 @@ export function OverviewPage() {
                 </div>
               </div>
               <div className="card-body">
-                <CompletionHistoryChart data={history} />
+                <QueryContent
+                  query={analytics}
+                  errorTitle="The chart could not be loaded."
+                  height={CHART_HEIGHT}
+                >
+                  {(data) => <CompletionHistoryChart data={data.completions} />}
+                </QueryContent>
               </div>
             </div>
           </div>
@@ -93,7 +118,13 @@ export function OverviewPage() {
                 <h3 className="card-title">Tasks by status</h3>
               </div>
               <div className="card-body">
-                <StatusDonutChart data={statusCounts} />
+                <QueryContent
+                  query={stats}
+                  errorTitle="The chart could not be loaded."
+                  height={CHART_HEIGHT}
+                >
+                  {(data) => <StatusDonutChart data={data.statusDistribution} />}
+                </QueryContent>
               </div>
             </div>
           </div>
@@ -106,7 +137,12 @@ export function OverviewPage() {
                   <Link to="/tasks">View all tasks</Link>
                 </div>
               </div>
-              <RecentTasksTable tasks={recentTasks} />
+              <QueryContent
+                query={recentTasks}
+                errorTitle="The recent tasks could not be loaded."
+              >
+                {(data) => <RecentTasksTable tasks={data.items} />}
+              </QueryContent>
             </div>
           </div>
         </div>

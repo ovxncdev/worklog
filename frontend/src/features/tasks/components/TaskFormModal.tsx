@@ -5,7 +5,9 @@ import { Modal } from '../../../components/ui/Modal'
 import { priorityOptions, statusOptions } from '../taskOptions'
 import type { Task, TaskFormValues } from '../types'
 
+// The same limits the backend enforces.
 const TITLE_MAX_LENGTH = 200
+const DESCRIPTION_MAX_LENGTH = 10_000
 
 const emptyValues: TaskFormValues = {
   title: '',
@@ -22,6 +24,10 @@ interface TaskFormModalProps {
   sessionKey: number
   onSubmit: (values: TaskFormValues) => void
   onClose: () => void
+  /** True while the save request is in flight. */
+  isSubmitting: boolean
+  /** Why the last save failed, if it did. */
+  submitError: string | null
 }
 
 /** One modal for both creating and editing a task. */
@@ -31,6 +37,8 @@ export function TaskFormModal({
   sessionKey,
   onSubmit,
   onClose,
+  isSubmitting,
+  submitError,
 }: TaskFormModalProps) {
   return (
     <Modal
@@ -38,7 +46,13 @@ export function TaskFormModal({
       onClose={onClose}
       title={task ? 'Edit task' : 'Create task'}
     >
-      <TaskForm key={sessionKey} task={task} onSubmit={onSubmit} />
+      <TaskForm
+        key={sessionKey}
+        task={task}
+        onSubmit={onSubmit}
+        isSubmitting={isSubmitting}
+        submitError={submitError}
+      />
     </Modal>
   )
 }
@@ -46,9 +60,11 @@ export function TaskFormModal({
 interface TaskFormProps {
   task: Task | null
   onSubmit: (values: TaskFormValues) => void
+  isSubmitting: boolean
+  submitError: string | null
 }
 
-function TaskForm({ task, onSubmit }: TaskFormProps) {
+function TaskForm({ task, onSubmit, isSubmitting, submitError }: TaskFormProps) {
   const [values, setValues] = useState<TaskFormValues>(
     task
       ? {
@@ -81,6 +97,11 @@ function TaskForm({ task, onSubmit }: TaskFormProps) {
   return (
     <form onSubmit={handleSubmit} noValidate>
       <div className="modal-body">
+        {submitError && (
+          <div className="alert alert-danger" role="alert">
+            {submitError}
+          </div>
+        )}
         <div className="mb-3">
           <label className="form-label required" htmlFor="task-title">
             Task title
@@ -106,6 +127,7 @@ function TaskForm({ task, onSubmit }: TaskFormProps) {
             id="task-description"
             className="form-control"
             rows={4}
+            maxLength={DESCRIPTION_MAX_LENGTH}
             value={values.description}
             onChange={(event) => setField('description', event.target.value)}
           />
@@ -159,7 +181,11 @@ function TaskForm({ task, onSubmit }: TaskFormProps) {
         >
           Cancel
         </button>
-        <button type="submit" className="btn btn-primary ms-auto">
+        <button
+          type="submit"
+          className={`btn btn-primary ms-auto${isSubmitting ? ' btn-loading' : ''}`}
+          disabled={isSubmitting}
+        >
           {task ? 'Save changes' : 'Create task'}
         </button>
       </div>

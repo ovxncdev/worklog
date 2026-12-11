@@ -1,6 +1,4 @@
 import { IconLogout } from '@tabler/icons-react'
-import { useState } from 'react'
-import { useNavigate } from 'react-router'
 
 import { PageBody } from '../components/layout/PageBody'
 import { PageHeader } from '../components/layout/PageHeader'
@@ -12,22 +10,17 @@ const dateTimeFormat = new Intl.DateTimeFormat('en-CA', {
 })
 
 export function SettingsPage() {
-  const { session, mode, signOut } = useAuth()
-  const [isSigningOut, setIsSigningOut] = useState(false)
-  const navigate = useNavigate()
+  const { session, signOut } = useAuth()
 
   // This page sits behind RequireAuth, so a session always exists here.
   if (!session) {
     return null
   }
 
-  const handleSignOut = async () => {
-    setIsSigningOut(true)
-    await signOut()
-    // Go to a clean login page, so the next sign-in starts at Overview
-    // rather than returning to Settings.
-    navigate('/login', { replace: true })
-  }
+  // Forgets the token and clears every cached response for this user; the
+  // route guard then shows the login page. There is no server call: the
+  // API has no logout endpoint.
+  const handleSignOut = () => signOut()
 
   return (
     <>
@@ -75,19 +68,16 @@ export function SettingsPage() {
                     </div>
                   </div>
                   <div className="datagrid-item">
-                    <div className="datagrid-title">Session ends</div>
+                    <div className="datagrid-title">Session expires</div>
                     <div className="datagrid-content">
-                      {mode === 'mock'
-                        ? 'When you sign out or close this browser tab'
-                        : 'When you sign out'}
+                      {dateTimeFormat.format(new Date(session.expiresAt))}
                     </div>
                   </div>
                   <div className="datagrid-item">
-                    <div className="datagrid-title">Authentication</div>
+                    <div className="datagrid-title">Session ends</div>
                     <div className="datagrid-content">
-                      {mode === 'mock'
-                        ? 'Demo mode: simulated in this browser, no server'
-                        : 'Worklog server'}
+                      At that time, or sooner if you sign out or close this
+                      browser tab
                     </div>
                   </div>
                 </div>
@@ -95,8 +85,7 @@ export function SettingsPage() {
               <div className="card-footer">
                 <button
                   type="button"
-                  className={`btn${isSigningOut ? ' btn-loading' : ''}`}
-                  disabled={isSigningOut}
+                  className="btn"
                   onClick={handleSignOut}
                 >
                   <IconLogout className="icon" aria-hidden="true" />

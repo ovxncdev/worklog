@@ -33,8 +33,8 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable
 
 # ---------------------------------------------------------------------------
-# test: adds the development dependencies and the test suite.
-# Used only by compose.test.yaml.
+# test: adds the development dependencies, the test suite and the benchmarks.
+# Used by compose.test.yaml and compose.bench.yaml, never deployed.
 # ---------------------------------------------------------------------------
 FROM deps AS test
 
@@ -44,6 +44,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 COPY alembic.ini ./
 COPY alembic ./alembic
 COPY tests ./tests
+COPY benchmarks ./benchmarks
 
 CMD ["pytest"]
 

@@ -2,6 +2,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from benchmarks import database as benchmark_database
 from sqlalchemy import Engine, inspect
 
 pytestmark = pytest.mark.integration
@@ -86,11 +87,45 @@ def test_indexes(migrated_engine: Engine):
         }
 
     assert indexes("users") == {"ix_users_email": (["email"], True)}
-    # Exactly one index. (owner_id, completed_at) is reserved for the
-    # performance benchmark and must not exist yet.
     assert indexes("tasks") == {
-        "ix_tasks_owner_id_created_at": (["owner_id", "created_at"], False)
+        "ix_tasks_owner_id_created_at": (["owner_id", "created_at"], False),
+        "ix_tasks_owner_id_completed_at": (["owner_id", "completed_at"], False),
     }
+
+
+def test_the_completion_index_has_its_own_reversible_migration(
+    migrated_engine: Engine, run_alembic
+):
+    """The M5 index is one migration on top of the original schema.
+
+    The performance benchmark relies on this: it steps down one revision to
+    measure without the index, and back up to measure with it, without
+    touching the tables or their rows.
+    """
+
+    def task_indexes() -> set[str]:
+        return {
+            index["name"] for index in inspect(migrated_engine).get_indexes("tasks")
+        }
+
+    run_alembic(lambda config: command.downgrade(config, "98a550ccac49"))
+    assert task_indexes() == {"ix_tasks_owner_id_created_at"}
+    assert table_names(migrated_engine) == {"alembic_version", "users", "tasks"}
+
+    run_alembic(lambda config: command.upgrade(config, "head"))
+    assert task_indexes() == {
+        "ix_tasks_owner_id_created_at",
+        "ix_tasks_owner_id_completed_at",
+    }
+
+
+def test_the_benchmark_knows_the_real_revisions(alembic_config: Config):
+    scripts = ScriptDirectory.from_config(alembic_config)
+    with_index = scripts.get_revision(benchmark_database.REVISION_WITH_INDEX)
+
+    assert with_index is not None
+    assert with_index.down_revision == benchmark_database.REVISION_WITHOUT_INDEX
+    assert scripts.get_current_head() == benchmark_database.REVISION_WITH_INDEX
 
 
 def test_task_owner_foreign_key(migrated_engine: Engine):

@@ -84,20 +84,54 @@ Redis is used for this and nothing else.
 | Per account | SHA-256 of the normalized email | 5 failures | 15 minutes |
 | Per client IP | The client address | 20 failures | 15 minutes |
 
-- **Only failures count.** Successful logins are never limited.
+- **Only failures stay counted.** An attempt is counted when it starts and
+  taken back if the password proves correct, so a counter only ever holds
+  failed attempts and attempts still in progress.
 - **Fixed window.** The first failure starts a 15-minute window; the
   counter disappears when it ends. Later failures do not extend it.
 - **When a limit is reached** every further attempt returns `429` with
   `Retry-After` set to the seconds left in the window, before any password
   is checked. This applies to a correct password too: otherwise a limited
-  attacker could still tell a right guess from a wrong one.
-- **Atomic.** Increment and expiry are one Lua script, so a counter can
-  never be left without an expiry. The script also repairs a key that has
-  somehow lost its expiry.
-- **A successful login clears the account counter** and leaves the IP
-  counter alone, so one valid login cannot erase the record of that
-  address attacking other accounts.
+  attacker could still tell a right guess from a wrong one. A refused
+  attempt is not counted on either counter.
+- **A successful login clears the account counter** and takes only its own
+  attempt back off the IP counter, so one valid login cannot erase the
+  record of that address attacking other accounts.
 - **Email addresses are not stored in Redis**; the account key is a hash.
+
+### Simultaneous attempts
+
+Checking a password takes around a tenth of a second on purpose (Argon2id).
+Until M5.3 the limiter looked at the counters first and recorded a failure
+only after that check. Any number of requests sent at the same instant all
+saw "below the limit" before the first failure was written, so a burst of
+parallel guesses could get more tries than the limit allowed.
+
+Now the order is: **count, verify, take back on success.**
+
+1. One Lua script reads both counters and, only if both are below their
+   limit, increments both. Redis runs a script atomically, so of any
+   number of simultaneous attempts exactly as many get through as there
+   is room for. A refused attempt changes nothing.
+2. The password is verified.
+3. If it was wrong, nothing more happens: the attempt is already counted.
+   If it was right, a second script deletes the account counter and
+   decrements the IP counter by one (keeping its expiry).
+
+Both scripts set or keep an expiry in the same atomic step, so a counter
+can never be left without one, and a script that finds one without (which
+should not happen) repairs it.
+
+Consequences worth knowing:
+
+- An attempt in progress counts as a failure until it succeeds. Two
+  correct logins sent at the same moment for an account already at four
+  failures: the second is refused with `429`. It errs towards refusing.
+- If the process dies between steps 1 and 3, the attempt stays counted
+  until the window ends.
+- Tests fire 40 simultaneous attempts at one account and 30 at one IP
+  address and check that exactly the limit gets through
+  (`test_login_rate_limit.py`).
 
 Limits and window are settings (`WORKLOG_LOGIN_MAX_FAILURES_PER_ACCOUNT`,
 `WORKLOG_LOGIN_MAX_FAILURES_PER_IP`, `WORKLOG_LOGIN_FAILURE_WINDOW_MINUTES`)
@@ -123,10 +157,11 @@ the rest of their token's 30 minutes.
 
 Details:
 
-- The limiter is consulted before the password is checked. If that fails,
-  or if a failed attempt cannot be recorded, the response is `503`.
-- If only the final "clear the counter" step fails, the login still
-  succeeds: the password has been verified and the counter expires anyway.
+- The attempt is counted before the password is checked. If Redis cannot
+  be reached for that, the response is `503` and no password is verified.
+- If only the final "take the attempt back" step fails, the login still
+  succeeds: the password has been verified, and the attempt simply stays
+  counted until the window ends.
 - Redis commands time out after 3 seconds and are retried twice, a
   fraction of a second apart. When Redis refuses connections the `503`
   comes back in well under a second; if packets are silently dropped
@@ -181,6 +216,15 @@ Code: `backend/src/worklog/modules/tasks/`.
 - **Page size is capped at 100** and the page number at 10,000, so a
   request cannot ask the database for an unbounded result.
 
+## Statistics, analytics and forecast
+
+- All three endpoints require a valid token and are scoped to its user.
+- They read tasks only through `tasks.service.get_task_snapshots`, whose
+  query filters on the authenticated user's id. No figure is ever computed
+  across users.
+- The `tz` parameter is validated against the IANA time zone database and
+  is never used to build a file path or SQL.
+
 ## Known limitations
 
 - **Account lockout can be used against a user.** Anyone who knows an
@@ -201,11 +245,23 @@ Code: `backend/src/worklog/modules/tasks/`.
 - **No HTTPS in the local stack.** Tokens and passwords travel in clear
   text over loopback. Any real deployment must terminate TLS in front of
   Nginx.
-- **How the browser stores the token is not decided yet.** That belongs to
-  the frontend integration milestone.
+- **The browser keeps the token in `sessionStorage`.** A cross-site
+  scripting bug could read it. The reasoning and the alternatives are in
+  `docs/frontend-integration.md`.
 - **Fixed-window counting** allows up to twice the limit across the
   boundary between two windows. A sliding window would be stricter and
   more complex.
+- **One Redis, not a cluster.** The limiter's script touches two keys (the
+  account and the IP counter) atomically. Redis Cluster requires all keys
+  of a script to be in one hash slot, which these are not.
+- **No Content-Security-Policy header.** Nginx sets `nosniff`,
+  `X-Frame-Options: DENY` and a referrer policy, but not a CSP. A CSP
+  would limit what an injected script could do; it needs testing against
+  Tabler and ApexCharts (both use inline styles) before it can be turned
+  on safely.
+- **Database errors are logged without their parameters**
+  (`hide_parameters`), which keeps emails, task text and password hashes
+  out of the logs but makes a failing statement harder to debug.
 
 ## Tests
 
@@ -215,10 +271,13 @@ Code: `backend/src/worklog/modules/tasks/`.
 | Client address and trusted proxies | `tests/unit/test_client_ip.py` |
 | Request validation, no echoed passwords | `tests/unit/test_auth_schemas.py` |
 | Register, login, `/me` end to end | `tests/integration/test_auth_api.py` |
-| Rate limiting against real Redis | `tests/integration/test_login_rate_limit.py` |
+| Rate limiting against real Redis, including simultaneous attempts | `tests/integration/test_login_rate_limit.py` |
+| Findings of the M5.3 audit | `tests/integration/test_security_regressions.py` |
 | Redis outage behaviour | `tests/integration/test_redis_outage.py` |
 | Test-database guard | `tests/integration/test_database_guard.py` |
 | Task CRUD, validation, authentication, completion time | `tests/integration/test_tasks_api.py` |
 | Cross-user access prevention | `tests/integration/test_tasks_ownership.py` |
 | Search, filters, sorting, pagination | `tests/integration/test_tasks_listing.py` |
 | Standard error format | `tests/unit/test_errors.py` |
+| Statistics and analytics isolation and validation | `tests/integration/test_stats_analytics_api.py` |
+| Forecast isolation and validation | `tests/integration/test_forecast_api.py` |

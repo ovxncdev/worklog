@@ -1,3 +1,4 @@
+import { QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router/dom'
@@ -13,14 +14,24 @@ import './styles/theme.css'
 import '@tabler/core'
 
 import { router } from './app/router'
+import { apiAuthService } from './features/auth/apiAuthService'
 import { AuthProvider } from './features/auth/AuthProvider'
-import { mockAuthService } from './features/auth/mockAuthService'
+import { setAccessTokenProvider } from './lib/api/client'
+import { createQueryClient } from './lib/queryClient'
+
+// Wiring, in one place:
+// - the API client asks the auth service for the current access token;
+// - the query client caches server data and is cleared when a session ends;
+// - AuthProvider owns the session and is given the real, API-backed service.
+setAccessTokenProvider(apiAuthService.getAccessToken)
+const queryClient = createQueryClient()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {/* Temporary: swap mockAuthService for the API-backed service in M4. */}
-    <AuthProvider service={mockAuthService}>
-      <RouterProvider router={router} />
-    </AuthProvider>
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider service={apiAuthService}>
+        <RouterProvider router={router} />
+      </AuthProvider>
+    </QueryClientProvider>
   </StrictMode>,
 )

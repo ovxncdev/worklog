@@ -13,6 +13,7 @@ dependencies = [
     "pyjwt>=2.15.1",
     "redis>=8.2.0",
     "sqlalchemy>=2.1.10",
+    "tzdata>=2026.6",
     "uvicorn>=0.55.0",
 ]
 
@@ -32,6 +33,8 @@ module-name = "worklog"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# So tests can import the top-level ``benchmarks`` package.
+pythonpath = ["."]
 addopts = "--strict-markers"
 markers = [
     "integration: needs the isolated test PostgreSQL and Redis services",
@@ -40,11 +43,14 @@ markers = [
 [tool.ruff]
 line-length = 88
 target-version = "py311"
-src = ["src", "tests"]
+src = ["src", "tests", "benchmarks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
-# Tests assert freely and use obviously fake placeholder values.
-"tests/**" = ["S101", "S105", "S106"]
+# Tests assert freely, use obviously fake placeholder values, and seed
+# random generators to get repeatable data.
+"tests/**" = ["S101", "S105", "S106", "S311"]
+# Synthetic data needs a seeded, repeatable generator, not a secure one.
+"benchmarks/**" = ["S311"]

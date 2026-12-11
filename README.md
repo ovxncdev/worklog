@@ -1,18 +1,79 @@
 # Worklog
 
-A task management and predictive analytics application.
+A task management and predictive analytics application: sign in, manage
+your tasks, see how many you complete per day, and get a forecast for the
+next seven days.
 
 - `frontend/`  React, TypeScript, Vite and Tabler UI. See `frontend/README.md`.
 - `backend/`   Python 3.11, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL, Redis.
 
-Current backend state: **M3.4 — task CRUD and ownership.** Signed-in users
-can create, list, read, update and delete their own tasks, with search,
-filtering, sorting and pagination. Every task query is scoped to its owner
-in SQL. The contract is in [Tasks API](#tasks-api) below and, interactively,
-at `/api/docs`. See also [docs/security.md](docs/security.md) and
-[docs/database-schema.md](docs/database-schema.md). There are no
-statistics, analytics or forecasting endpoints yet, and the frontend still
-runs on its mock data and does not call the API.
+![Overview dashboard](docs/screenshots/03-overview.png)
+
+## Quick start (Windows, PowerShell)
+
+Requirements: Docker Desktop (WSL2 backend), Git, and for frontend work
+Node.js 22.22 or newer. The backend needs nothing installed locally.
+
+```powershell
+cd D:\Projects\Worklog
+
+# 1. Create .env and .env.test with freshly generated secrets (once)
+powershell -ExecutionPolicy Bypass -File .\scripts\New-EnvFiles.ps1
+
+# 2. Build and start: PostgreSQL, Redis, migrations, backend, Nginx
+docker compose up --build --detach
+
+# 3. Check
+docker compose ps
+```
+
+Open http://127.0.0.1:8080 and register an account. The API's interactive
+documentation is at http://127.0.0.1:8080/api/docs.
+
+Stop with `docker compose down`. Add `--volumes` to delete the development
+database as well.
+
+Details: [Configuration and secrets](#configuration-and-secrets),
+[Running the development stack](#running-the-development-stack),
+[Tests](#tests).
+
+## Documentation
+
+| Topic | File |
+| --- | --- |
+| Requirements and where each is met | [docs/compliance-matrix.md](docs/compliance-matrix.md) |
+| Architecture diagrams and database ERD | [docs/architecture.md](docs/architecture.md) |
+| API reference; OpenAPI document | [docs/api.md](docs/api.md); [docs/openapi.json](docs/openapi.json) |
+| Database schema and constraints | [docs/database-schema.md](docs/database-schema.md) |
+| How frontend and backend fit together | [docs/frontend-integration.md](docs/frontend-integration.md) |
+| Statistics, analytics and the forecasting method | [docs/analytics-and-forecasting.md](docs/analytics-and-forecasting.md) |
+| Security design | [docs/security.md](docs/security.md) |
+| Security audit (M5.3) | [docs/security-audit.md](docs/security-audit.md) |
+| Measured performance and accuracy | [docs/performance-and-accuracy-report.md](docs/performance-and-accuracy-report.md); raw output in [docs/results/](docs/results/) |
+| Benchmark and evaluation methods | [docs/forecast-performance.md](docs/forecast-performance.md); [docs/forecast-accuracy.md](docs/forecast-accuracy.md) |
+| CI/CD | [docs/ci-cd.md](docs/ci-cd.md) |
+| AWS EC2 deployment and rollback strategy | [docs/deployment-aws-ec2.md](docs/deployment-aws-ec2.md) |
+| Screenshots | [docs/screenshots.md](docs/screenshots.md) |
+| Known limitations | [docs/known-limitations.md](docs/known-limitations.md) |
+| Interview preparation | [docs/interview-guide.md](docs/interview-guide.md) |
+
+## Verification status
+
+What has and has not actually been run. Update this table as you verify.
+
+| Item | Status |
+| --- | --- |
+| Application, through Docker Compose and Nginx | Reported working on the owner's machine (M4) |
+| Forecast benchmark and accuracy evaluation | Run on the owner's machine; results in `docs/results/` |
+| Backend tests: 705 | Passed in the implementer's sandbox (PostgreSQL 16). To be confirmed in Docker |
+| Frontend unit tests: 174 | Passed in the sandbox. To be confirmed locally |
+| Browser tests: 18 | Passed eight consecutive runs in the sandbox, through Vite's proxy. To be confirmed through Nginx |
+| Dependency scans | No known vulnerabilities on 8 December 2026 (sandbox). The frontend scan must be repeated against the local `package-lock.json` |
+| `compose.bench.yaml` | Used on the owner's machine (M5.1, M5.2) |
+| `compose.e2e.yaml` | Never started in the sandbox (no Docker). Confirm locally |
+| GitHub Actions, GitLab CI/CD | **Written, never run** |
+| AWS deployment | **Not deployed. Strategy only** |
+| `scripts/Remove-ObsoleteFiles.ps1` | **Written, never run** (no PowerShell in the sandbox) |
 
 ## Architecture
 
@@ -45,7 +106,7 @@ backend/
 ├── pyproject.toml          Dependencies and tool configuration (uv)
 ├── uv.lock                 Exact pinned versions; commit this file
 ├── .python-version         3.11
-├── Dockerfile              Stages: deps, test, runtime (non-root)
+├── Dockerfile              Stages: deps, test (+ benchmarks), runtime (non-root)
 ├── alembic.ini             No credentials; the URL comes from settings
 ├── alembic/
 │   ├── env.py              Uses the application's settings and engine
@@ -59,6 +120,8 @@ backend/
 │   │   ├── database.py     Declarative Base, engine, session dependency
 │   │   ├── models.py       Shared columns: UUID primary key, timestamps
 │   │   ├── redis.py        Redis client (rate limiting only)
+│   │   ├── clock.py        The current time, as an overridable dependency
+│   │   ├── dates.py        Calendar days in a chosen time zone
 │   │   └── client_ip.py    Client address; which proxy headers to believe
 │   ├── api/
 │   │   ├── router.py       Root router mounted at /api
@@ -70,8 +133,12 @@ backend/
 │       │                   rate_limit (Redis), dependencies (CurrentUser)
 │       ├── tasks/          Task model, schemas, router, service,
 │       │                   repository (every query scoped to an owner)
-│       ├── analytics/      (empty)
-│       └── forecasting/    (empty)
+│       ├── analytics/      /stats and /analytics; calculations.py is pure
+│       └── forecasting/    /forecast; forecast.py is the pure method
+├── benchmarks/             Not part of the application; test image only
+│   ├── dataset.py          Reproducible synthetic users and tasks
+│   ├── forecast_performance.py   Response times, before and after M5
+│   └── forecast_accuracy.py      Holdout error against baselines
 └── tests/
     ├── unit/               No services needed
     └── integration/        Need the isolated test PostgreSQL and Redis
@@ -108,133 +175,17 @@ Design choices in this milestone:
 | `GET /api/tasks/{id}` | One task. | 200, 401, 404, 422 |
 | `PATCH /api/tasks/{id}` | Change some fields of a task. | 200, 401, 404, 422 |
 | `DELETE /api/tasks/{id}` | Delete a task. | 204, 401, 404, 422 |
+| `GET /api/stats` | Totals and average completion time. | 200, 401 |
+| `GET /api/analytics` | Completions and distributions for 7, 30 or 90 days. | 200, 401, 422 |
+| `GET /api/forecast` | Expected completions for the next seven days. | 200, 401, 422 |
 | `GET /api/docs` | Interactive API documentation. Disabled when `WORKLOG_ENVIRONMENT=production`. | 200 |
 
-## Tasks API
+## API
 
-All task endpoints need `Authorization: Bearer <token>` from
-`POST /api/auth/login`. The same contract, with schemas and a "Try it out"
-button, is served by Swagger UI at http://127.0.0.1:8080/api/docs (use
-**Authorize** to paste the token).
-
-### The task object
-
-```json
-{
-  "id": "0b8f4a52-6a56-4c0e-9d5b-0e1f0c7a9a11",
-  "title": "Write the project report",
-  "description": "Cover methodology and results.",
-  "status": "in-progress",
-  "priority": "high",
-  "created_at": "2026-12-07T15:04:05.123456Z",
-  "updated_at": "2026-12-07T15:10:42.654321Z",
-  "completed_at": null
-}
-```
-
-| Field | Type | Set by | Rules |
-| --- | --- | --- | --- |
-| `id` | UUID | server | |
-| `title` | string | client | Required. Trimmed; 1 to 200 characters |
-| `description` | string or null | client | Up to 10,000 characters. Blank is stored as null |
-| `status` | string | client | `todo` (default), `in-progress`, `done` |
-| `priority` | string | client | `low`, `medium` (default), `high` |
-| `created_at` | UTC timestamp | server | |
-| `updated_at` | UTC timestamp | server | Changes whenever the task changes |
-| `completed_at` | UTC timestamp or null | server | Present exactly when `status` is `done` |
-
-The owner is not part of the object: it is always the signed-in user.
-
-### Endpoints
-
-**`POST /api/tasks`** creates a task. Body: `title`, and optionally
-`description`, `status`, `priority`. Returns `201` with the task and a
-`Location` header.
-
-**`GET /api/tasks`** returns one page of your tasks:
-
-```json
-{ "items": [ ... ], "total": 37, "page": 1, "page_size": 10, "pages": 4 }
-```
-
-| Query parameter | Default | Allowed |
-| --- | --- | --- |
-| `search` | none | Up to 200 characters. Case-insensitive match anywhere in the title; `%` and `_` are literal |
-| `status` | none | `todo`, `in-progress`, `done` |
-| `priority` | none | `low`, `medium`, `high` |
-| `sort` | `created_at` | `created_at`, `updated_at`, `completed_at`, `title`, `status`, `priority` |
-| `order` | `desc` | `asc`, `desc` |
-| `page` | `1` | 1 to 10,000 |
-| `page_size` | `10` | 1 to 100 |
-
-- Search and filters combine with AND. `total` and `pages` count the
-  matches, not all tasks.
-- `status` and `priority` sort in workflow order (todo, in-progress, done;
-  low, medium, high), not alphabetically. `title` sorts case-insensitively.
-  With `completed_at`, unfinished tasks come last in both directions.
-- Ordering is deterministic: ties are broken by `created_at` (newest
-  first) and then by `id`, so paging never repeats or skips a task.
-- A page past the end returns `200` with empty `items`.
-- Unknown query parameters are rejected with `422`.
-
-**`GET /api/tasks/{id}`** returns one task.
-
-**`PATCH /api/tasks/{id}`** changes the fields you send and leaves the rest.
-At least one field is required. `title`, `status` and `priority` cannot be
-null; `description` can be set to null to clear it.
-
-**`DELETE /api/tasks/{id}`** returns `204` with no body.
-
-### Rules
-
-- **Ownership.** A task that belongs to someone else is treated exactly
-  like one that does not exist: `404` `{"detail": "Task not found."}`, for
-  read, update and delete alike. The check is part of the SQL `WHERE`
-  clause, not a comparison made after loading the row.
-- **Server-managed fields.** `id`, `owner_id`, `created_at`, `updated_at`
-  and `completed_at` cannot be sent in a create or update body. Any of
-  them, or any unknown field, rejects the whole request with `422`
-  (`extra_forbidden`); nothing is partially applied.
-- **Completion time.** `completed_at` follows `status`:
-
-  | Change | `completed_at` |
-  | --- | --- |
-  | Created as `done`, or becomes `done` | Set to the current time |
-  | Already `done` and edited (any field, or `status: done` again) | Kept unchanged |
-  | Moves from `done` to `todo` or `in-progress` | Cleared |
-  | Completed again after reopening | Set to the new current time |
-
-- **Transactions.** Each request is one database transaction. Updates and
-  deletes lock the row first, so two simultaneous changes to one task are
-  applied one after the other.
-
-### Errors
-
-Every error from every endpoint has the same shape.
-
-| Status | Body | When |
-| --- | --- | --- |
-| `401` | `{"detail": "Not authenticated."}` | No token, or an invalid or expired one. Checked before validation |
-| `404` | `{"detail": "Task not found."}` | No such task for this user |
-| `422` | `{"detail": [{"loc": ["body", "title"], "type": "...", "msg": "..."}]}` | Invalid body, query parameter or id. One entry per problem; submitted values are never echoed |
-| `429`, `503` | `{"detail": "..."}` | Login only; see [docs/security.md](docs/security.md) |
-| `500` | `{"detail": "Internal server error."}` | Unexpected failure. Details go to the server log only |
-
-### Example (PowerShell)
-
-```powershell
-$api = "http://127.0.0.1:8080/api"
-$login = @{ email = "me@example.com"; password = "<your-password>" } | ConvertTo-Json
-$token = (Invoke-RestMethod -Method Post -Uri "$api/auth/login" -ContentType "application/json" -Body $login).access_token
-$auth = @{ Authorization = "Bearer $token" }
-
-$task = Invoke-RestMethod -Method Post -Uri "$api/tasks" -Headers $auth -ContentType "application/json" `
-  -Body (@{ title = "Write the report"; priority = "high" } | ConvertTo-Json)
-Invoke-RestMethod -Method Patch -Uri "$api/tasks/$($task.id)" -Headers $auth -ContentType "application/json" `
-  -Body (@{ status = "done" } | ConvertTo-Json)
-Invoke-RestMethod -Uri "$api/tasks?status=done&sort=completed_at&order=desc" -Headers $auth
-Invoke-RestMethod -Method Delete -Uri "$api/tasks/$($task.id)" -Headers $auth
-```
+Thirteen endpoints under `/api`, listed above. Full reference with
+request and response details, rules, errors and PowerShell examples:
+[docs/api.md](docs/api.md). Machine-readable: [docs/openapi.json](docs/openapi.json).
+Interactive: `http://127.0.0.1:8080/api/docs` while the stack runs.
 
 ## Configuration and secrets
 
@@ -312,7 +263,9 @@ docker compose down --volumes          # stop and DELETE the development databas
 
 ## Tests
 
-Two tiers.
+Backend tests come in two tiers, described here. Frontend unit tests and
+browser integration tests are described under
+[Frontend tests](#frontend-tests) below.
 
 **Unit tests** need no services and run on the host with uv:
 
@@ -351,6 +304,94 @@ How the test database is kept apart from development data:
   their own rate-limit keys before and after each test. They never run
   `FLUSHDB`.
 
+## Frontend tests
+
+**Unit and component tests** (Vitest) need nothing running:
+
+```powershell
+cd frontend
+npm install
+npm test
+```
+
+**Browser integration tests** (Playwright) drive a real browser against the
+whole application. They use a third, separate Compose project
+(`compose.e2e.yaml`, project `worklog-e2e`): its own containers, an
+in-memory database, the `.env.test` credentials, and port 8081, so it can
+run beside the development stack.
+
+```powershell
+docker compose --env-file .env.test -f compose.e2e.yaml up --build --detach
+cd frontend
+npx playwright install chromium     # first time only
+npm run test:e2e
+cd ..
+docker compose --env-file .env.test -f compose.e2e.yaml down --volumes
+```
+
+| Compose file | Project | Purpose | Database | Published |
+| --- | --- | --- | --- | --- |
+| `compose.yaml` | `worklog` | Development | Named volume, kept | 8080, 8000 |
+| `compose.test.yaml` | `worklog-test` | Backend test suite | In memory | none |
+| `compose.e2e.yaml` | `worklog-e2e` | Browser tests | In memory | 8081 |
+| `compose.bench.yaml` | `worklog-bench` | Benchmarks | Own volume, removed after | none |
+
+## Continuous integration
+
+`.github/workflows/ci.yml` and `.gitlab-ci.yml` run the same checks as the
+commands in this README: lint, lockfile check, backend tests, frontend
+tests, production image build, browser tests and dependency audits. Any
+failing check fails the pipeline. Neither has been run yet; see
+[docs/ci-cd.md](docs/ci-cd.md).
+
+Both install only from the lockfiles, `backend/uv.lock` and
+`frontend/package-lock.json`. Both files must be committed.
+
+## Files left over from earlier packages
+
+Extracting a newer ZIP over an older copy never deletes anything, so
+files that were removed along the way (for example
+`frontend\src\features\tasks\sampleTasks.ts`) can remain. The complete
+list is `scripts\obsolete-files.txt`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Remove-ObsoleteFiles.ps1 -WhatIf   # show
+powershell -ExecutionPolicy Bypass -File .\scripts\Remove-ObsoleteFiles.ps1           # delete
+```
+
+The script deletes only files named in that list. CI fails if any of them
+exists.
+
+## Benchmarks
+
+Two reproducible measurements of the forecast, run in a fourth isolated
+Compose project with its own database (`worklog_bench`):
+
+```powershell
+# Response times before and after the M5 optimisation (several minutes)
+docker compose --env-file .env.test -f compose.bench.yaml run --rm --build bench
+
+# Forecast error against moving-average baselines (a few seconds)
+docker compose --env-file .env.test -f compose.bench.yaml run --rm accuracy
+
+docker compose --env-file .env.test -f compose.bench.yaml down --volumes
+```
+
+Both write their results to `docs\results\`. Nothing in that directory is
+written by hand. Methods and limitations:
+[docs/forecast-performance.md](docs/forecast-performance.md) and
+[docs/forecast-accuracy.md](docs/forecast-accuracy.md).
+
+`WORKLOG_FORECAST_AGGREGATION` (`sql` by default, or `python`) selects how
+the forecast counts completions. `python` is the original implementation,
+kept so the benchmark can measure it. Both give the same forecast.
+
+## Frontend development server
+
+`npm run dev` in `frontend\` serves the app with hot reload on
+http://localhost:5173 and forwards `/api` to the backend published by
+`docker compose up` on port 8000, so the development stack must be running.
+
 ## Migrations
 
 The `migrate` service applies migrations on every `docker compose up`.
@@ -362,6 +403,11 @@ the migrations folder mounted so the new file lands in your working tree:
 ```powershell
 docker compose run --rm --volume "${PWD}\backend\alembic:/app/alembic" migrate alembic revision --autogenerate -m "describe the change"
 ```
+
+## Third-party data
+
+- IANA time zone database, through the `tzdata` Python package
+  (Apache-2.0), so zone names resolve identically on Windows and Linux.
 
 ## Third-party services
 

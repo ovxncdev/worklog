@@ -1,0 +1,88 @@
+# Worklog benchmark stack: forecast performance and forecast accuracy.
+#
+# A separate Compose project ("worklog-bench"). It shares nothing with the
+# development stack (compose.yaml) or the test stack (compose.test.yaml):
+#
+# - its own PostgreSQL container, volume and network
+# - its own database, always named "worklog_bench"; the benchmark refuses
+#   to write to a database with any other name
+# - credentials from .env.test
+# - no published ports
+# - no Redis: the forecast never uses it, and nothing here caches anything
+#
+# Results are written to docs/results/ on the host.
+#
+# Run (from the project root):
+#   docker compose --env-file .env.test -f compose.bench.yaml run --rm --build bench
+#   docker compose --env-file .env.test -f compose.bench.yaml run --rm accuracy
+#   docker compose --env-file .env.test -f compose.bench.yaml down --volumes
+#
+# See docs/forecast-performance.md and docs/forecast-accuracy.md.
+
+name: worklog-bench
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: worklog_bench
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.test}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.test}
+    volumes:
+      # On disk like the development database (not tmpfs), so the numbers
+      # are not flattered by a database that lives in memory. Removed by
+      # `down --volumes`.
+      - bench-data:/var/lib/postgresql
+    healthcheck:
+      # Checked over TCP on purpose: during first-time initialisation the
+      # image runs a temporary server on the Unix socket only, and that
+      # must not count as ready.
+      test: ["CMD-SHELL", "pg_isready --host 127.0.0.1 --username \"$$POSTGRES_USER\" --dbname \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  # Forecast response times, before and after the M5 optimisation.
+  # Starts the API itself, inside this container, once per configuration.
+  bench:
+    build:
+      context: ./backend
+      target: test
+    command: ["python", "-m", "benchmarks.forecast_performance"]
+    environment:
+      WORKLOG_ENVIRONMENT: test
+      WORKLOG_POSTGRES_HOST: postgres
+      WORKLOG_POSTGRES_PORT: "5432"
+      WORKLOG_POSTGRES_DB: worklog_bench
+      WORKLOG_POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.test}
+      WORKLOG_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.test}
+      # The application will not start without Redis settings, but the
+      # forecast endpoint never connects to Redis, and this stack has none.
+      # The host below does not exist, on purpose.
+      WORKLOG_REDIS_HOST: redis-not-used.invalid
+      WORKLOG_REDIS_PORT: "6379"
+      WORKLOG_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+      WORKLOG_JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.test (run scripts\New-EnvFiles.ps1)}
+    volumes:
+      - ./docs/results:/results
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Forecast error against simple baselines. Pure calculation: needs no
+  # database and no settings.
+  accuracy:
+    build:
+      context: ./backend
+      target: test
+    command: ["python", "-m", "benchmarks.forecast_accuracy"]
+    volumes:
+      - ./docs/results:/results
+
+volumes:
+  bench-data:
+
+networks:
+  default:
+    internal: true

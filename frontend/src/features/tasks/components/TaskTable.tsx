@@ -12,6 +12,8 @@ interface TaskTableProps {
   onSortChange: (key: TaskSortKey) => void
   onEdit: (task: Task) => void
   onDelete: (task: Task) => void
+  /** Shown in the table body when there are no rows. */
+  emptyMessage: string
 }
 
 const columns: { key: TaskSortKey; label: string }[] = [
@@ -28,6 +30,7 @@ export function TaskTable({
   onSortChange,
   onEdit,
   onDelete,
+  emptyMessage,
 }: TaskTableProps) {
   return (
     <div className="table-responsive">
@@ -67,7 +70,7 @@ export function TaskTable({
           {tasks.length === 0 && (
             <tr>
               <td colSpan={columns.length + 1} className="text-secondary py-4">
-                No tasks match the current search and filters.
+                {emptyMessage}
               </td>
             </tr>
           )}

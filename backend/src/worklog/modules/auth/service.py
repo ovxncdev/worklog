@@ -68,24 +68,34 @@ def log_in(
 ) -> AccessToken:
     normalized = normalize_email(email)
 
-    # 1. Refuse before doing any work if a limit is already reached. This
-    #    applies even when the password would have been correct; otherwise
-    #    a locked-out attacker could still tell a right guess from a wrong one.
-    rate_limiter.check(normalized, client_ip)
+    # 1. Count this attempt, or refuse if a limit is already reached. One
+    #    atomic step, done before any slow work, so simultaneous requests
+    #    cannot all slip past the limit together. A refusal applies even
+    #    when the password would have been correct; otherwise a locked-out
+    #    attacker could still tell a right guess from a wrong one.
+    rate_limiter.reserve_attempt(normalized, client_ip)
 
     # 2. Always verify a hash, real or dummy, so timing does not reveal
     #    whether the address is registered.
-    user = repository.get_user_by_email(session, normalized)
+    #    PostgreSQL cannot store or compare text containing U+0000, so
+    #    such an address cannot belong to an account. It takes the same
+    #    path as any other unknown address instead of reaching the database
+    #    (which would raise, and answer 500).
+    user = (
+        None
+        if "\x00" in normalized
+        else repository.get_user_by_email(session, normalized)
+    )
     password_hash = user.password_hash if user else dummy_password_hash()
     password_matches = verify_password(password, password_hash)
 
     # 3. Unknown address, wrong password and deactivated account are one
-    #    indistinguishable outcome.
+    #    indistinguishable outcome. The attempt stays counted.
     if user is None or not password_matches or not user.is_active:
-        rate_limiter.record_failure(normalized, client_ip)
         raise InvalidCredentialsError
 
-    rate_limiter.clear_account(normalized)
+    # 4. Not a failure after all: take the attempt back.
+    rate_limiter.release_successful_attempt(normalized, client_ip)
 
     # Upgrade the stored hash if the hashing parameters have been raised
     # since it was created. Only possible now, while the password is known.

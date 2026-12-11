@@ -1,45 +1,53 @@
-import { useMemo } from 'react'
-
 import { PageBody } from '../components/layout/PageBody'
 import { PageHeader } from '../components/layout/PageHeader'
+import { ErrorState } from '../components/ui/ErrorState'
+import { LoadingState } from '../components/ui/LoadingState'
 import { StatCard } from '../components/ui/StatCard'
 import { ForecastChart } from '../features/forecast/components/ForecastChart'
 import { ForecastTable } from '../features/forecast/components/ForecastTable'
-import {
-  FORECAST_HORIZON_DAYS,
-  HISTORY_WINDOW_DAYS,
-  MIN_DAYS_FOR_FORECAST,
-  MIN_DAYS_FOR_WEEKDAY_AVERAGE,
-  forecastCompletions,
-  formatPrediction,
-} from '../features/forecast/forecast'
-import type { ForecastResult } from '../features/forecast/forecast'
-import { useTasks } from '../features/tasks/tasksContext'
+import { useForecast } from '../features/forecast/forecastQueries'
+import { formatPrediction } from '../features/forecast/formatPrediction'
+import type { Forecast } from '../features/forecast/types'
 
-/** How many of the most recent history days the chart shows. */
-const CHART_HISTORY_DAYS = 21
+/** How many days of actual completions the chart shows, ending today. */
+const CHART_ACTUAL_DAYS = 21
+
+const pluralDays = (count: number) => `${count} ${count === 1 ? 'day' : 'days'}`
 
 export function ForecastPage() {
-  const { tasks } = useTasks()
-
-  // The only place this page touches the forecasting logic. In M4 this call
-  // is replaced by the backend's forecast endpoint.
-  const forecast = useMemo(() => forecastCompletions(tasks), [tasks])
+  // The forecast is calculated entirely by the backend. This page only
+  // lays out what GET /api/forecast returns.
+  const query = useForecast()
+  const forecast = query.data
 
   return (
     <>
       <PageHeader title="Forecast" />
       <PageBody>
-        {forecast.method === 'none' ? (
+        {!forecast ? (
+          <div className="card">
+            {query.isError ? (
+              <ErrorState
+                title="The forecast could not be loaded."
+                error={query.error}
+                onRetry={() => void query.refetch()}
+              />
+            ) : (
+              <LoadingState label="Loading forecast…" />
+            )}
+          </div>
+        ) : forecast.method === 'insufficient_history' ||
+          forecast.predictedTotal === null ||
+          forecast.dailyAverage === null ? (
           <div className="card">
             <div className="empty">
               <p className="empty-title">Not enough history to forecast</p>
               <p className="empty-subtitle text-secondary">
-                A forecast needs at least {MIN_DAYS_FOR_FORECAST} days since
-                your first task was created.{' '}
-                {forecast.history.length === 0
-                  ? 'There are no tasks yet.'
-                  : `So far there ${forecast.history.length === 1 ? 'is 1 day' : `are ${forecast.history.length} days`} of history.`}
+                A forecast needs at least {pluralDays(forecast.minHistoryDays)}{' '}
+                of complete history since your first task was created.{' '}
+                {forecast.historyDays === 0
+                  ? 'There is no complete day of history yet.'
+                  : `So far there ${forecast.historyDays === 1 ? 'is 1 day' : `are ${forecast.historyDays} days`}.`}
               </p>
             </div>
           </div>
@@ -47,8 +55,8 @@ export function ForecastPage() {
           <div className="row row-deck row-cards">
             <div className="col-sm-6">
               <StatCard
-                label={`Expected completions, next ${FORECAST_HORIZON_DAYS} days`}
-                value={formatPrediction(forecast.total)}
+                label={`Expected completions, next ${forecast.predictions.length} days`}
+                value={formatPrediction(forecast.predictedTotal)}
               />
             </div>
             <div className="col-sm-6">
@@ -65,14 +73,17 @@ export function ForecastPage() {
                     <h3 className="card-title">Completions forecast</h3>
                     <p className="card-subtitle">
                       Actual completions per day, then the next{' '}
-                      {FORECAST_HORIZON_DAYS} days predicted
+                      {forecast.predictions.length} days predicted
                     </p>
                   </div>
                 </div>
                 <div className="card-body">
                   <ForecastChart
-                    history={forecast.history.slice(-CHART_HISTORY_DAYS)}
-                    forecast={forecast.days}
+                    history={[
+                      ...forecast.history.slice(-(CHART_ACTUAL_DAYS - 1)),
+                      forecast.today,
+                    ]}
+                    forecast={forecast.predictions}
                   />
                 </div>
               </div>
@@ -83,7 +94,7 @@ export function ForecastPage() {
                 <div className="card-header">
                   <h3 className="card-title">Daily predictions</h3>
                 </div>
-                <ForecastTable days={forecast.days} />
+                <ForecastTable days={forecast.predictions} />
               </div>
             </div>
 
@@ -104,13 +115,12 @@ export function ForecastPage() {
   )
 }
 
-function MethodExplanation({ forecast }: { forecast: ForecastResult }) {
-  const historyDays = forecast.history.length
+function MethodExplanation({ forecast }: { forecast: Forecast }) {
   const completed = forecast.history.reduce((sum, day) => sum + day.count, 0)
 
   return (
     <>
-      {forecast.method === 'weekday-average' ? (
+      {forecast.method === 'weekday_average' ? (
         <p>
           Each day is predicted as the average number of tasks completed on
           that weekday. For example, the value for next Monday is the average
@@ -118,16 +128,17 @@ function MethodExplanation({ forecast }: { forecast: ForecastResult }) {
         </p>
       ) : (
         <p>
-          There are fewer than {MIN_DAYS_FOR_WEEKDAY_AVERAGE} days of history,
-          which is too little to compare weekdays. Every day is predicted as
-          the overall average number of tasks completed per day.
+          There is less than two weeks of history, which is too little to
+          compare weekdays. Every day is predicted as the overall average
+          number of tasks completed per day.
         </p>
       )}
       <p>
-        Based on the last {historyDays} days up to today, in which{' '}
-        {completed} {completed === 1 ? 'task was' : 'tasks were'} completed.
-        Days with no completions count as zero. History starts when the first
-        task was created and covers at most {HISTORY_WINDOW_DAYS} days.
+        Based on the last {pluralDays(forecast.historyDays)} up to yesterday,
+        in which {completed} {completed === 1 ? 'task was' : 'tasks were'}{' '}
+        completed. Today is left out because it is not over yet. Days with no
+        completions count as zero. History starts when the first task was
+        created and covers at most {forecast.maxHistoryDays} days.
       </p>
       <p className="text-secondary mb-0">
         Predictions are averages, so they are usually not whole numbers. This

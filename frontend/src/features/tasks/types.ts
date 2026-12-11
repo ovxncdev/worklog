@@ -1,20 +1,23 @@
-export type TaskStatus = 'todo' | 'in_progress' | 'done'
+/** The same three values the API and the database use. */
+export type TaskStatus = 'todo' | 'in-progress' | 'done'
 
 export type TaskPriority = 'low' | 'medium' | 'high'
 
 export interface Task {
   id: string
   title: string
+  /** Empty string when the task has no description. */
   description: string
   status: TaskStatus
   priority: TaskPriority
-  /** ISO 8601 timestamp, set once when the task is created. */
+  /** ISO 8601 timestamps, set by the server. */
   createdAt: string
-  /** ISO 8601 timestamp, set while the status is "done"; otherwise null. */
+  updatedAt: string
+  /** Set by the server while the status is "done"; otherwise null. */
   completedAt: string | null
 }
 
-/** The fields a user can edit. Dates are managed automatically. */
+/** The fields a user can edit. Everything else is managed by the server. */
 export type TaskFormValues = Pick<
   Task,
   'title' | 'description' | 'status' | 'priority'

@@ -4,7 +4,7 @@ import 'apexcharts/features/legend'
 import { useMemo } from 'react'
 import Chart from 'react-apexcharts/core'
 
-import type { StatusCount } from '../taskStats'
+import type { StatusCount } from '../types'
 import { statusLabels } from '../../tasks/taskOptions'
 import type { TaskStatus } from '../../tasks/types'
 import { chartColors } from '../chartTheme'
@@ -13,7 +13,7 @@ const CHART_HEIGHT = 240
 
 const statusColors: Record<TaskStatus, string> = {
   todo: chartColors.neutral,
-  in_progress: chartColors.primaryLight,
+  'in-progress': chartColors.primaryLight,
   done: chartColors.primary,
 }
 

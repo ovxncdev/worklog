@@ -1,0 +1,232 @@
+{
+  "evaluated_at": "2026-12-08T19:09:48+00:00",
+  "python": "3.11.18",
+  "parameters": {
+    "seed": 20261207,
+    "users_per_group": 25,
+    "users": 125,
+    "series_days": 365,
+    "holdout_days": 90,
+    "horizon_days": 7,
+    "forecast_origins_per_user": 84,
+    "training_window_days": 56
+  },
+  "dataset": {
+    "fingerprint": "98e18994a71db0784cec68b73ff07d8d10deb5c70ecf21485b065b5474e0ffe6",
+    "tasks": 154699,
+    "holdout_user_days": 11250,
+    "holdout_zero_days": 3161,
+    "holdout_mean_completions_per_day": 3.074666666666667
+  },
+  "groups": {
+    "office_week": "Strong weekly pattern, quiet weekends",
+    "mild_week": "Mild weekly pattern",
+    "steady": "No weekly pattern",
+    "growing": "Weekly pattern, activity doubling over the year",
+    "sparse": "Weekly pattern, under one task a day"
+  },
+  "methods": {
+    "weekday_average": {
+      "overall": {
+        "mae": 1.2761139455782313,
+        "predictions": 73500
+      },
+      "by_group": {
+        "office_week": {
+          "mae": 1.2590646258503402,
+          "predictions": 14700
+        },
+        "mild_week": {
+          "mae": 1.4423299319727891,
+          "predictions": 14700
+        },
+        "steady": {
+          "mae": 1.5684608843537415,
+          "predictions": 14700
+        },
+        "growing": {
+          "mae": 1.7357908163265305,
+          "predictions": 14700
+        },
+        "sparse": {
+          "mae": 0.3749234693877551,
+          "predictions": 14700
+        }
+      },
+      "by_horizon": {
+        "1": {
+          "mae": 1.2747738095238095,
+          "predictions": 10500
+        },
+        "2": {
+          "mae": 1.2773690476190476,
+          "predictions": 10500
+        },
+        "3": {
+          "mae": 1.278,
+          "predictions": 10500
+        },
+        "4": {
+          "mae": 1.275607142857143,
+          "predictions": 10500
+        },
+        "5": {
+          "mae": 1.2748333333333333,
+          "predictions": 10500
+        },
+        "6": {
+          "mae": 1.274547619047619,
+          "predictions": 10500
+        },
+        "7": {
+          "mae": 1.2776666666666667,
+          "predictions": 10500
+        }
+      },
+      "zero_days": {
+        "mae": 0.5462046004842614,
+        "predictions": 20650
+      },
+      "non_zero_days": {
+        "mae": 1.561310312204352,
+        "predictions": 52850
+      }
+    },
+    "moving_average_7": {
+      "overall": {
+        "mae": 1.7861166180758017,
+        "predictions": 73500
+      },
+      "by_group": {
+        "office_week": {
+          "mae": 1.990913508260447,
+          "predictions": 14700
+        },
+        "mild_week": {
+          "mae": 1.594013605442177,
+          "predictions": 14700
+        },
+        "steady": {
+          "mae": 1.5832167152575316,
+          "predictions": 14700
+        },
+        "growing": {
+          "mae": 3.334120505344995,
+          "predictions": 14700
+        },
+        "sparse": {
+          "mae": 0.42831875607385816,
+          "predictions": 14700
+        }
+      },
+      "by_horizon": {
+        "1": {
+          "mae": 1.790965986394558,
+          "predictions": 10500
+        },
+        "2": {
+          "mae": 1.7907619047619048,
+          "predictions": 10500
+        },
+        "3": {
+          "mae": 1.7899319727891156,
+          "predictions": 10500
+        },
+        "4": {
+          "mae": 1.7853333333333334,
+          "predictions": 10500
+        },
+        "5": {
+          "mae": 1.7816190476190477,
+          "predictions": 10500
+        },
+        "6": {
+          "mae": 1.7831020408163265,
+          "predictions": 10500
+        },
+        "7": {
+          "mae": 1.7811020408163265,
+          "predictions": 10500
+        }
+      },
+      "zero_days": {
+        "mae": 1.3411276374956762,
+        "predictions": 20650
+      },
+      "non_zero_days": {
+        "mae": 1.9599864846600892,
+        "predictions": 52850
+      }
+    },
+    "moving_average_56": {
+      "overall": {
+        "mae": 1.7360352283770653,
+        "predictions": 73500
+      },
+      "by_group": {
+        "office_week": {
+          "mae": 1.9408503401360544,
+          "predictions": 14700
+        },
+        "mild_week": {
+          "mae": 1.5297303206997084,
+          "predictions": 14700
+        },
+        "steady": {
+          "mae": 1.4951907191448008,
+          "predictions": 14700
+        },
+        "growing": {
+          "mae": 3.2847728377065115,
+          "predictions": 14700
+        },
+        "sparse": {
+          "mae": 0.4296319241982507,
+          "predictions": 14700
+        }
+      },
+      "by_horizon": {
+        "1": {
+          "mae": 1.7352023809523809,
+          "predictions": 10500
+        },
+        "2": {
+          "mae": 1.7363384353741498,
+          "predictions": 10500
+        },
+        "3": {
+          "mae": 1.7373962585034013,
+          "predictions": 10500
+        },
+        "4": {
+          "mae": 1.736576530612245,
+          "predictions": 10500
+        },
+        "5": {
+          "mae": 1.7348350340136056,
+          "predictions": 10500
+        },
+        "6": {
+          "mae": 1.7355085034013606,
+          "predictions": 10500
+        },
+        "7": {
+          "mae": 1.736389455782313,
+          "predictions": 10500
+        }
+      },
+      "zero_days": {
+        "mae": 1.3275337253545485,
+        "predictions": 20650
+      },
+      "non_zero_days": {
+        "mae": 1.8956483984322205,
+        "predictions": 52850
+      }
+    }
+  },
+  "users_where_weekday_average_has_lower_mae": {
+    "moving_average_7": 108,
+    "moving_average_56": 94
+  }
+}

@@ -1,0 +1,3 @@
+# Shell scripts must keep Unix line endings, also when checked out on Windows:
+# the CI runners and containers that execute them are Linux.
+*.sh text eol=lf

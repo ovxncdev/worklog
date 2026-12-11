@@ -7,6 +7,10 @@ interface DeleteTaskModalProps {
   task: Task | null
   onConfirm: () => void
   onClose: () => void
+  /** True while the delete request is in flight. */
+  isDeleting: boolean
+  /** Why the last delete failed, if it did. */
+  deleteError: string | null
 }
 
 /** Confirmation dialog shown before a task is deleted. */
@@ -15,10 +19,17 @@ export function DeleteTaskModal({
   task,
   onConfirm,
   onClose,
+  isDeleting,
+  deleteError,
 }: DeleteTaskModalProps) {
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Delete task" size="sm">
       <div className="modal-body">
+        {deleteError && (
+          <div className="alert alert-danger" role="alert">
+            {deleteError}
+          </div>
+        )}
         <div>
           Delete <strong>{task?.title}</strong>?
         </div>
@@ -34,7 +45,8 @@ export function DeleteTaskModal({
         </button>
         <button
           type="button"
-          className="btn btn-danger ms-auto"
+          className={`btn btn-danger ms-auto${isDeleting ? ' btn-loading' : ''}`}
+          disabled={isDeleting}
           onClick={onConfirm}
         >
           Delete task

@@ -8,7 +8,7 @@ interface Option<Value extends string> {
 /** Statuses in workflow order. The order is also used for sorting. */
 export const statusOptions: Option<TaskStatus>[] = [
   { value: 'todo', label: 'To do' },
-  { value: 'in_progress', label: 'In progress' },
+  { value: 'in-progress', label: 'In progress' },
   { value: 'done', label: 'Done' },
 ]
 
@@ -21,7 +21,7 @@ export const priorityOptions: Option<TaskPriority>[] = [
 
 export const statusLabels: Record<TaskStatus, string> = {
   todo: 'To do',
-  in_progress: 'In progress',
+  'in-progress': 'In progress',
   done: 'Done',
 }
 
@@ -34,6 +34,6 @@ export const priorityLabels: Record<TaskPriority, string> = {
 /** Tabler status colour classes for the small dot next to each status. */
 export const statusDotClasses: Record<TaskStatus, string> = {
   todo: 'status-secondary',
-  in_progress: 'status-primary',
+  'in-progress': 'status-primary',
   done: 'status-success',
 }

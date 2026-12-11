@@ -74,8 +74,8 @@ def test_declared_indexes():
         }
 
     assert indexes(User) == {"ix_users_email": (["email"], True)}
-    # Only the list-query index. (owner_id, completed_at) is reserved for
-    # the performance benchmark and must not be declared yet.
     assert indexes(Task) == {
-        "ix_tasks_owner_id_created_at": (["owner_id", "created_at"], False)
+        "ix_tasks_owner_id_created_at": (["owner_id", "created_at"], False),
+        # Added in M5 for the forecast's daily counting query.
+        "ix_tasks_owner_id_completed_at": (["owner_id", "completed_at"], False),
     }

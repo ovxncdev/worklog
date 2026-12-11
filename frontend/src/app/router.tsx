@@ -1,4 +1,5 @@
 import { createBrowserRouter } from 'react-router'
+import type { RouteObject } from 'react-router'
 
 import { GuestOnly, RequireAuth } from '../features/auth/components/RouteGuards'
 import { AppLayout } from '../layouts/AppLayout'
@@ -19,7 +20,7 @@ import { TasksPage } from '../pages/TasksPage'
  * - Everything else renders inside the application shell and requires a
  *   session; without one, RequireAuth redirects to /login.
  */
-export const router = createBrowserRouter([
+export const routes: RouteObject[] = [
   {
     element: <GuestOnly />,
     children: [
@@ -48,4 +49,6 @@ export const router = createBrowserRouter([
       },
     ],
   },
-])
+]
+
+export const router = createBrowserRouter(routes)

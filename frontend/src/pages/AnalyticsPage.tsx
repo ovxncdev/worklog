@@ -1,49 +1,37 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 
 import { PageBody } from '../components/layout/PageBody'
 import { PageHeader } from '../components/layout/PageHeader'
+import { QueryContent } from '../components/ui/QueryContent'
+import { useAnalytics } from '../features/analytics/analyticsQueries'
 import { CompletionHistoryChart } from '../features/analytics/components/CompletionHistoryChart'
 import { DateRangeSelector } from '../features/analytics/components/DateRangeSelector'
 import { PriorityBreakdown } from '../features/analytics/components/PriorityBreakdown'
 import { StatusDonutChart } from '../features/analytics/components/StatusDonutChart'
 import type { DateRangeDays } from '../features/analytics/dateRanges'
-import {
-  completionsByDay,
-  countByPriority,
-  countByStatus,
-  lastDaysRange,
-  tasksCreatedIn,
-} from '../features/analytics/taskStats'
-import { useTasks } from '../features/tasks/tasksContext'
+
+const CHART_HEIGHT = 240
 
 const pluralTasks = (count: number) => `${count} ${count === 1 ? 'task' : 'tasks'}`
 
 export function AnalyticsPage() {
-  const { tasks } = useTasks()
   const [days, setDays] = useState<DateRangeDays>(30)
 
   /*
-   * Date semantics (see lastDaysRange): "last N days" is today plus the
-   * N - 1 days before it, as whole days in the browser's time zone.
+   * Everything on this page comes from GET /api/analytics for the chosen
+   * window, counted by the backend in the browser's time zone.
    *
+   * "Last N days" is today plus the N - 1 days before it.
    * - Completions are counted by completion date.
-   * - Status and priority cover tasks created in the range, counted by
+   * - Status and priority cover tasks created in the window, counted by
    *   their current status and priority.
    */
-  const stats = useMemo(() => {
-    const createdInRange = tasksCreatedIn(tasks, lastDaysRange(days))
-    const completions = completionsByDay(tasks, days)
-    return {
-      completions,
-      completedCount: completions.reduce((sum, day) => sum + day.count, 0),
-      createdCount: createdInRange.length,
-      statusCounts: countByStatus(createdInRange),
-      priorityCounts: countByPriority(createdInRange),
-    }
-  }, [tasks, days])
+  const analytics = useAnalytics(days)
+  const data = analytics.data
 
   const period = `the last ${days} days`
   const noneCreated = `No tasks were created in ${period}.`
+  const errorTitle = 'The analytics could not be loaded.'
 
   return (
     <>
@@ -59,13 +47,20 @@ export function AnalyticsPage() {
                 <div>
                   <h3 className="card-title">Task completions</h3>
                   <p className="card-subtitle">
-                    {pluralTasks(stats.completedCount)} completed in {period},
-                    by completion date
+                    {data
+                      ? `${pluralTasks(data.completedCount)} completed in ${period}, by completion date`
+                      : `Completed in ${period}, by completion date`}
                   </p>
                 </div>
               </div>
               <div className="card-body">
-                <CompletionHistoryChart data={stats.completions} />
+                <QueryContent
+                  query={analytics}
+                  errorTitle={errorTitle}
+                  height={CHART_HEIGHT}
+                >
+                  {(result) => <CompletionHistoryChart data={result.completions} />}
+                </QueryContent>
               </div>
             </div>
           </div>
@@ -76,16 +71,25 @@ export function AnalyticsPage() {
                 <div>
                   <h3 className="card-title">Task distribution</h3>
                   <p className="card-subtitle">
-                    {pluralTasks(stats.createdCount)} created in {period}, by
-                    current status
+                    {data
+                      ? `${pluralTasks(data.createdCount)} created in ${period}, by current status`
+                      : `Created in ${period}, by current status`}
                   </p>
                 </div>
               </div>
               <div className="card-body">
-                <StatusDonutChart
-                  data={stats.statusCounts}
-                  emptyMessage={noneCreated}
-                />
+                <QueryContent
+                  query={analytics}
+                  errorTitle={errorTitle}
+                  height={CHART_HEIGHT}
+                >
+                  {(result) => (
+                    <StatusDonutChart
+                      data={result.statusDistribution}
+                      emptyMessage={noneCreated}
+                    />
+                  )}
+                </QueryContent>
               </div>
             </div>
           </div>
@@ -96,16 +100,21 @@ export function AnalyticsPage() {
                 <div>
                   <h3 className="card-title">Priority breakdown</h3>
                   <p className="card-subtitle">
-                    {pluralTasks(stats.createdCount)} created in {period}, by
-                    priority
+                    {data
+                      ? `${pluralTasks(data.createdCount)} created in ${period}, by priority`
+                      : `Created in ${period}, by priority`}
                   </p>
                 </div>
               </div>
               <div className="card-body">
-                <PriorityBreakdown
-                  data={stats.priorityCounts}
-                  emptyMessage={noneCreated}
-                />
+                <QueryContent query={analytics} errorTitle={errorTitle}>
+                  {(result) => (
+                    <PriorityBreakdown
+                      data={result.priorityDistribution}
+                      emptyMessage={noneCreated}
+                    />
+                  )}
+                </QueryContent>
               </div>
             </div>
           </div>

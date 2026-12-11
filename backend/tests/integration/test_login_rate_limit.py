@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
@@ -173,61 +174,194 @@ def test_redis_keys_do_not_contain_the_email_address(
     assert all(email not in key and email.split("@")[0] not in key for key in keys)
 
 
-def test_concurrent_failures_are_all_counted(redis_client: Redis):
-    # 50 increments from 10 threads must give exactly 50, with an expiry set.
-    limiter = LoginRateLimiter(
+def make_limiter(
+    redis_client: Redis, *, account_limit: int = ACCOUNT_LIMIT, ip_limit: int = 100
+) -> LoginRateLimiter:
+    return LoginRateLimiter(
         redis_client,
         LoginRateLimits(
             window_seconds=WINDOW_SECONDS,
-            max_failures_per_account=10_000,
-            max_failures_per_ip=10_000,
+            max_failures_per_account=account_limit,
+            max_failures_per_ip=ip_limit,
         ),
     )
+
+
+def reserve(limiter: LoginRateLimiter, email: str, ip: str = CLIENT_IP) -> bool:
+    try:
+        limiter.reserve_attempt(email, ip)
+    except TooManyAttemptsError:
+        return False
+    return True
+
+
+def test_concurrent_attempts_are_all_counted(redis_client: Redis):
+    # 50 reservations from 10 threads must give exactly 50, with an expiry.
+    limiter = make_limiter(redis_client, account_limit=10_000, ip_limit=10_000)
     email = new_email()
 
     with ThreadPoolExecutor(max_workers=10) as pool:
-        list(pool.map(lambda _: limiter.record_failure(email, CLIENT_IP), range(50)))
+        allowed = list(pool.map(lambda _: reserve(limiter, email), range(50)))
 
+    assert allowed == [True] * 50
     for key in (account_key(email), ip_key(CLIENT_IP)):
         assert redis_client.get(key) == "50"
         assert 0 < redis_client.ttl(key) <= WINDOW_SECONDS
 
 
+def test_simultaneous_attempts_cannot_exceed_the_account_limit(redis_client: Redis):
+    """The race this design closes: many attempts arriving together.
+
+    All 40 threads wait at a barrier and reserve at the same moment. With
+    check-then-count they would all have passed the check. Exactly the
+    limit may get through.
+    """
+    limiter = make_limiter(redis_client, ip_limit=10_000)
+    email = new_email()
+    threads = 40
+    barrier = Barrier(threads)
+
+    def attempt(_: int) -> bool:
+        barrier.wait()
+        return reserve(limiter, email)
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        allowed = list(pool.map(attempt, range(threads)))
+
+    assert sum(allowed) == ACCOUNT_LIMIT
+    # Refused attempts change nothing: neither counter went past what was
+    # allowed through.
+    assert redis_client.get(account_key(email)) == str(ACCOUNT_LIMIT)
+    assert redis_client.get(ip_key(CLIENT_IP)) == str(ACCOUNT_LIMIT)
+
+
+def test_simultaneous_attempts_cannot_exceed_the_ip_limit(redis_client: Redis):
+    # Each thread tries a different account from the same address.
+    limiter = make_limiter(redis_client, ip_limit=SMALL_IP_LIMIT)
+    threads = 30
+    barrier = Barrier(threads)
+
+    def attempt(_: int) -> bool:
+        barrier.wait()
+        return reserve(limiter, new_email())
+
+    with ThreadPoolExecutor(max_workers=threads) as pool:
+        allowed = list(pool.map(attempt, range(threads)))
+
+    assert sum(allowed) == SMALL_IP_LIMIT
+    assert redis_client.get(ip_key(CLIENT_IP)) == str(SMALL_IP_LIMIT)
+
+
+def test_simultaneous_wrong_passwords_through_the_api_cannot_exceed_the_limit(
+    settings: Settings,
+):
+    """End to end: a burst of parallel wrong guesses at one account gets
+    exactly the limit's worth of password checks; the rest are refused."""
+    requests = 12
+    barrier = Barrier(requests)
+
+    with api_client(settings) as shared:
+        email, _ = registered_user(shared)
+
+        def guess(_: int) -> int:
+            barrier.wait()
+            return login(shared, email, "wrong-password").status_code
+
+        with ThreadPoolExecutor(max_workers=requests) as pool:
+            statuses = sorted(pool.map(guess, range(requests)))
+
+    assert statuses == [401] * ACCOUNT_LIMIT + [429] * (requests - ACCOUNT_LIMIT)
+
+
+def test_an_attempt_refused_by_one_limit_is_not_counted_on_the_other(
+    redis_client: Redis,
+):
+    limiter = make_limiter(redis_client)
+    email = new_email()
+    for _ in range(ACCOUNT_LIMIT):
+        assert reserve(limiter, email)
+
+    assert not reserve(limiter, email)
+    assert not reserve(limiter, email)
+
+    assert redis_client.get(account_key(email)) == str(ACCOUNT_LIMIT)
+    assert redis_client.get(ip_key(CLIENT_IP)) == str(ACCOUNT_LIMIT)
+
+
+def test_releasing_a_successful_attempt_takes_exactly_one_off_the_ip_counter(
+    redis_client: Redis,
+):
+    limiter = make_limiter(redis_client)
+    email = new_email()
+    for _ in range(3):
+        limiter.reserve_attempt(email, CLIENT_IP)
+    ttl_before = redis_client.ttl(ip_key(CLIENT_IP))
+
+    limiter.release_successful_attempt(email, CLIENT_IP)
+
+    assert redis_client.exists(account_key(email)) == 0
+    assert redis_client.get(ip_key(CLIENT_IP)) == "2"
+    # Still expiring, and not given a fresh window.
+    assert 0 < redis_client.ttl(ip_key(CLIENT_IP)) <= ttl_before
+
+
+def test_a_first_time_successful_login_leaves_no_counters_behind(
+    client: TestClient, redis_client: Redis
+):
+    email, password = registered_user(client)
+
+    assert login(client, email, password).status_code == 200
+
+    assert list(redis_client.scan_iter(match=f"{KEY_PREFIX}:*")) == []
+
+
+def test_releasing_never_makes_a_counter_negative(redis_client: Redis):
+    limiter = make_limiter(redis_client)
+    email = new_email()
+
+    limiter.release_successful_attempt(email, CLIENT_IP)
+    limiter.release_successful_attempt(email, CLIENT_IP)
+
+    assert redis_client.exists(ip_key(CLIENT_IP)) == 0
+    assert reserve(limiter, email)
+    assert redis_client.get(ip_key(CLIENT_IP)) == "1"
+
+
 def test_a_counter_that_lost_its_expiry_is_given_one_again(redis_client: Redis):
-    limiter = LoginRateLimiter(
-        redis_client,
-        LoginRateLimits(
-            window_seconds=WINDOW_SECONDS,
-            max_failures_per_account=ACCOUNT_LIMIT,
-            max_failures_per_ip=100,
-        ),
-    )
+    limiter = make_limiter(redis_client)
     email = new_email()
     redis_client.set(account_key(email), 2)  # no expiry: must not last for ever
     assert redis_client.ttl(account_key(email)) == -1
 
-    limiter.record_failure(email, CLIENT_IP)
+    limiter.reserve_attempt(email, CLIENT_IP)
 
     assert redis_client.get(account_key(email)) == "3"
     assert 0 < redis_client.ttl(account_key(email)) <= WINDOW_SECONDS
 
 
+def test_a_full_counter_that_lost_its_expiry_does_not_block_for_ever(
+    redis_client: Redis,
+):
+    limiter = make_limiter(redis_client)
+    email = new_email()
+    redis_client.set(account_key(email), ACCOUNT_LIMIT)
+
+    with pytest.raises(TooManyAttemptsError) as raised:
+        limiter.reserve_attempt(email, CLIENT_IP)
+
+    assert raised.value.retry_after == WINDOW_SECONDS
+    assert 0 < redis_client.ttl(account_key(email)) <= WINDOW_SECONDS
+
+
 def test_retry_after_is_the_time_left_in_the_window(redis_client: Redis):
-    limiter = LoginRateLimiter(
-        redis_client,
-        LoginRateLimits(
-            window_seconds=WINDOW_SECONDS,
-            max_failures_per_account=ACCOUNT_LIMIT,
-            max_failures_per_ip=100,
-        ),
-    )
+    limiter = make_limiter(redis_client)
     email = new_email()
     for _ in range(ACCOUNT_LIMIT):
-        limiter.record_failure(email, CLIENT_IP)
+        limiter.reserve_attempt(email, CLIENT_IP)
     redis_client.expire(account_key(email), 120)
 
     with pytest.raises(TooManyAttemptsError) as raised:
-        limiter.check(email, CLIENT_IP)
+        limiter.reserve_attempt(email, CLIENT_IP)
 
     assert 118 <= raised.value.retry_after <= 120
 

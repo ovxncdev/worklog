@@ -128,3 +128,24 @@ def test_trusted_proxies_are_parsed_from_a_comma_separated_list(clean_env):
     clean_env.setenv("WORKLOG_TRUSTED_PROXY_HOSTS", " frontend , 10.0.0.5,, ")
 
     assert Settings().trusted_proxies == ("frontend", "10.0.0.5")
+
+
+def test_forecast_aggregation_defaults_to_sql(clean_env):
+    set_required(clean_env)
+
+    assert Settings().forecast_aggregation == "sql"
+
+
+def test_forecast_aggregation_can_select_the_original_implementation(clean_env):
+    set_required(clean_env)
+    clean_env.setenv("WORKLOG_FORECAST_AGGREGATION", "python")
+
+    assert Settings().forecast_aggregation == "python"
+
+
+def test_unknown_forecast_aggregation_is_rejected(clean_env):
+    set_required(clean_env)
+    clean_env.setenv("WORKLOG_FORECAST_AGGREGATION", "cached")
+
+    with pytest.raises(ValidationError):
+        Settings()

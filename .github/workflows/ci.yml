@@ -1,0 +1,200 @@
+# Worklog continuous integration.
+#
+# Every job runs the same commands a developer runs locally (see README.md
+# and docs/ci-cd.md), so a green pipeline and a green local run mean the
+# same thing. There is no deployment step.
+#
+# A job fails when any command in it exits non-zero: no step uses
+# `continue-on-error`, `|| true` or a similar escape. `docker compose run`
+# exits with the test container's own exit code.
+#
+# Dependencies are installed only from the committed lockfiles
+# (backend/uv.lock with `uv sync --frozen`, frontend/package-lock.json with
+# `npm ci`). Neither command changes a lockfile.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Mondays 06:17 UTC: new vulnerabilities appear without code changes.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  repository:
+    name: Repository checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - name: Lockfiles are committed
+        run: |
+          test -f backend/uv.lock
+          test -f frontend/package-lock.json
+      - name: No environment files are committed
+        run: |
+          tracked=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '^\.env\.example$' || true)
+          if [ -n "$tracked" ]; then
+            echo "Environment files must not be committed:"
+            echo "$tracked"
+            exit 1
+          fi
+      - name: No obsolete files
+        run: sh scripts/check-obsolete-files.sh
+
+  backend:
+    name: Backend (lint, lockfile, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Generate throwaway secrets
+        run: sh scripts/new-env-files.sh
+      - name: Build the test image (dependencies from uv.lock)
+        run: docker build --target test --tag worklog-backend-test backend
+      - name: Lockfile matches pyproject.toml
+        run: docker run --rm worklog-backend-test uv lock --check
+      - name: Lint and formatting
+        run: docker run --rm worklog-backend-test sh -c "ruff check . && ruff format --check ."
+      - name: Unit and integration tests (isolated PostgreSQL and Redis)
+        run: docker compose --env-file .env.test -f compose.test.yaml run --rm --build tests
+      - name: Remove the test stack
+        if: always()
+        run: docker compose --env-file .env.test -f compose.test.yaml down --volumes
+
+  frontend:
+    name: Frontend (lint, unit tests, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install exactly what package-lock.json pins
+        run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: Type-check and production build
+        run: npm run build
+
+  images:
+    name: Docker images (build and start)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Generate throwaway secrets
+        run: sh scripts/new-env-files.sh
+      - name: Build the production images
+        run: docker compose build
+      - name: Start the stack
+        run: docker compose up --detach
+      - name: The application answers through Nginx
+        run: |
+          for attempt in $(seq 1 30); do
+            if docker compose exec -T frontend wget --quiet --output-document=- http://127.0.0.1:8080/api/health/ready; then
+              echo
+              docker compose exec -T frontend wget --quiet --spider http://127.0.0.1:8080/
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The stack did not become ready."
+          exit 1
+      - name: Container logs
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Remove the stack
+        if: always()
+        run: docker compose down --volumes
+
+  browser:
+    name: Browser tests (full stack)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Generate throwaway secrets
+        run: sh scripts/new-env-files.sh
+      - name: Start the isolated end-to-end stack
+        run: docker compose --env-file .env.test -f compose.e2e.yaml up --build --detach
+      - name: Wait for the application
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8081/api/health/ready; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The end-to-end stack did not become ready."
+          exit 1
+      - name: Install dependencies and the browser
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run the browser tests
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: Keep the Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          retention-days: 7
+      - name: Container logs
+        if: failure()
+        run: docker compose --env-file .env.test -f compose.e2e.yaml logs --no-color
+      - name: Remove the stack
+        if: always()
+        run: docker compose --env-file .env.test -f compose.e2e.yaml down --volumes
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Frontend (npm audit, from package-lock.json)
+        working-directory: frontend
+        run: npm audit --package-lock-only
+      - name: Backend (pip-audit, from uv.lock)
+        run: |
+          docker build --target test --tag worklog-backend-test backend
+          docker run --rm worklog-backend-test sh -c "
+            uv export --frozen --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt --quiet &&
+            uvx pip-audit==2.10.1 --requirement /tmp/requirements.txt --require-hashes --disable-pip
+          "

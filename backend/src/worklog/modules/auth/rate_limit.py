@@ -11,17 +11,38 @@ Failed login attempts, in two independent counters:
   behaves identically whether or not an account exists.
 - per client IP address: catches one client trying many different accounts.
 
-Each counter is a fixed window: the first failure creates the key with a
-time-to-live of the window length, later failures increment it, and Redis
+Each counter is a fixed window: the first attempt creates the key with a
+time-to-live of the window length, later ones increment it, and Redis
 deletes it when the window ends. Once a counter reaches its limit, further
 attempts are refused until then.
 
-Atomicity
----------
-Incrementing and setting the expiry happen in one Lua script, which Redis
-runs atomically. Two separate commands (INCR, then EXPIRE) could be split by
-a crash or a dropped connection, leaving a counter that never expires and an
-account locked for ever.
+Counting before checking the password
+-------------------------------------
+An attempt is counted *before* its password is verified, and the count is
+taken back only if the password turns out to be right:
+
+1. ``reserve_attempt``: one Lua script looks at both counters. If either
+   has reached its limit, the attempt is refused and nothing changes.
+   Otherwise both are incremented. Redis runs the script atomically, so
+   "is there room?" and "take the place" cannot be separated.
+2. The password is verified (slow on purpose: Argon2id).
+3. Wrong password: nothing more to do, the attempt is already counted.
+   Right password: ``release_successful_attempt`` clears the account
+   counter and takes this one attempt back off the IP counter.
+
+Earlier versions checked first and counted afterwards. Between the two lay
+the slow password check, so any number of requests sent at the same moment
+all passed the check before the first failure was recorded: a burst of
+parallel guesses could exceed the limit. Now at most ``limit`` attempts can
+be in progress or failed within a window, however they are timed.
+
+The price: an attempt in progress counts as a failure until it succeeds.
+Parallel logins for an account that is one failure from its limit can see
+a correct password refused with 429. A request that dies between steps 1
+and 3 stays counted. Both err on the side of refusing.
+
+Every write also sets the expiry in the same script, so a crash or dropped
+connection can never leave a counter that lasts for ever.
 
 Redis outage
 ------------
@@ -43,14 +64,57 @@ logger = logging.getLogger(__name__)
 
 KEY_PREFIX = "login:fail"
 
-# KEYS[1] = counter key, ARGV[1] = window length in seconds.
-# The TTL repair covers a key that somehow exists without an expiry.
-_INCREMENT_WITH_EXPIRY = """
-local count = redis.call('INCR', KEYS[1])
-if count == 1 or redis.call('TTL', KEYS[1]) < 0 then
-    redis.call('EXPIRE', KEYS[1], ARGV[1])
+# Check both counters and, only if both have room, count this attempt on
+# both. One script, so no other command can run between check and count.
+#
+# KEYS[1] = account counter, KEYS[2] = IP counter
+# ARGV[1] = window length in seconds
+# ARGV[2] = account limit, ARGV[3] = IP limit
+# Returns {1, 0} if the attempt may proceed, {0, seconds to wait} if not.
+_RESERVE_ATTEMPT = """
+local window = tonumber(ARGV[1])
+local retry_after = 0
+for i = 1, 2 do
+    local count = tonumber(redis.call('GET', KEYS[i]) or '0')
+    if count >= tonumber(ARGV[i + 1]) then
+        local ttl = redis.call('TTL', KEYS[i])
+        if ttl < 0 then
+            -- A counter without an expiry should not exist. Give it one
+            -- rather than blocking for ever.
+            redis.call('EXPIRE', KEYS[i], window)
+            ttl = window
+        end
+        if ttl < 1 then ttl = 1 end
+        if ttl > retry_after then retry_after = ttl end
+    end
 end
-return count
+if retry_after > 0 then
+    return {0, retry_after}
+end
+for i = 1, 2 do
+    local count = redis.call('INCR', KEYS[i])
+    if count == 1 or redis.call('TTL', KEYS[i]) < 0 then
+        redis.call('EXPIRE', KEYS[i], window)
+    end
+end
+return {1, 0}
+"""
+
+# After a successful login: forget the account's failures, and take this
+# one attempt back off the IP counter (DECR keeps the expiry). The IP
+# counter is not cleared: one valid login must not erase the record of
+# that address attacking other accounts.
+#
+# KEYS[1] = account counter, KEYS[2] = IP counter
+_RELEASE_SUCCESSFUL_ATTEMPT = """
+redis.call('DEL', KEYS[1])
+local count = tonumber(redis.call('GET', KEYS[2]) or '0')
+if count <= 1 then
+    redis.call('DEL', KEYS[2])
+else
+    redis.call('DECR', KEYS[2])
+end
+return 1
 """
 
 
@@ -88,62 +152,45 @@ class LoginRateLimiter:
         self._redis = redis
         self._limits = limits
 
-    def check(self, normalized_email: str, client_ip: str) -> None:
-        """Raise if either counter has reached its limit."""
-        keys_and_limits = (
-            (account_key(normalized_email), self._limits.max_failures_per_account),
-            (ip_key(client_ip), self._limits.max_failures_per_ip),
-        )
+    def reserve_attempt(self, normalized_email: str, client_ip: str) -> None:
+        """Count this attempt, or raise if either limit is already reached.
+
+        Call before verifying the password. Atomic: of any number of
+        simultaneous callers, only as many as there is room for get through.
+        """
         try:
-            pipeline = self._redis.pipeline(transaction=False)
-            for key, _ in keys_and_limits:
-                pipeline.get(key)
-                pipeline.ttl(key)
-            results = pipeline.execute()
+            allowed, retry_after = self._redis.eval(
+                _RESERVE_ATTEMPT,
+                2,
+                account_key(normalized_email),
+                ip_key(client_ip),
+                self._limits.window_seconds,
+                self._limits.max_failures_per_account,
+                self._limits.max_failures_per_ip,
+            )
         except RedisError as error:
             logger.warning(
                 "Login refused: rate limiter unavailable (%s)", type(error).__name__
             )
             raise RateLimiterUnavailableError from error
+        if not allowed:
+            raise TooManyAttemptsError(int(retry_after))
 
-        retry_after = 0
-        for index, (_, limit) in enumerate(keys_and_limits):
-            count = int(results[index * 2] or 0)
-            ttl = int(results[index * 2 + 1])
-            if count >= limit:
-                # A missing or absent TTL should not happen; assume a full
-                # window rather than letting the client straight back in.
-                remaining = ttl if ttl > 0 else self._limits.window_seconds
-                retry_after = max(retry_after, remaining)
-        if retry_after:
-            raise TooManyAttemptsError(retry_after)
+    def release_successful_attempt(self, normalized_email: str, client_ip: str) -> None:
+        """Undo the reservation after the password proved correct.
 
-    def record_failure(self, normalized_email: str, client_ip: str) -> None:
-        """Count one failed attempt against both the account and the IP."""
-        try:
-            for key in (account_key(normalized_email), ip_key(client_ip)):
-                self._redis.eval(
-                    _INCREMENT_WITH_EXPIRY, 1, key, self._limits.window_seconds
-                )
-        except RedisError as error:
-            logger.warning(
-                "Login refused: failure could not be recorded (%s)",
-                type(error).__name__,
-            )
-            raise RateLimiterUnavailableError from error
-
-    def clear_account(self, normalized_email: str) -> None:
-        """Forget the account's failures after a successful login.
-
-        The IP counter is deliberately left alone: one valid login must not
-        wipe out the record of that address attacking other accounts.
+        Clears the account counter and takes one off the IP counter.
 
         If Redis fails here the login still succeeds. The password has
-        already been verified and the counter expires by itself.
+        already been verified; the attempt simply stays counted until the
+        window ends.
         """
         try:
-            self._redis.delete(account_key(normalized_email))
-        except RedisError as error:
-            logger.warning(
-                "Could not clear login failure counter (%s)", type(error).__name__
+            self._redis.eval(
+                _RELEASE_SUCCESSFUL_ATTEMPT,
+                2,
+                account_key(normalized_email),
+                ip_key(client_ip),
             )
+        except RedisError as error:
+            logger.warning("Could not release login attempt (%s)", type(error).__name__)

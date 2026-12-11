@@ -1,5 +1,5 @@
 import { priorityLabels } from '../../tasks/taskOptions'
-import type { PriorityCount } from '../taskStats'
+import type { PriorityCount } from '../types'
 
 interface PriorityBreakdownProps {
   data: PriorityCount[]

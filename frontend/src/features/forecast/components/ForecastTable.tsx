@@ -1,5 +1,5 @@
-import { formatPrediction } from '../forecast'
-import type { ForecastDay } from '../forecast'
+import { formatPrediction } from '../formatPrediction'
+import type { ForecastDay } from '../types'
 
 const dateFormat = new Intl.DateTimeFormat('en-CA', {
   year: 'numeric',

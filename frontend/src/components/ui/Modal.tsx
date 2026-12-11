@@ -31,16 +31,33 @@ export function Modal({ isOpen, onClose, title, size, children }: ModalProps) {
     onCloseRef.current = onClose
   }, [onClose])
 
+  // What the parent currently wants, and whether Tabler is in the middle of
+  // its opening animation.
+  const wantsOpenRef = useRef(isOpen)
+  const isOpeningRef = useRef(false)
+
   // Create the plugin instance once and report every dismissal to the parent.
   useEffect(() => {
     const element = elementRef.current!
     const instance = new TablerModal(element)
+    const handleShow = () => {
+      isOpeningRef.current = true
+    }
+    const handleShown = () => {
+      isOpeningRef.current = false
+      // A close that was requested during the opening animation (see below).
+      if (!wantsOpenRef.current) void instance.hide()
+    }
     const handleHidden = () => onCloseRef.current()
 
     instanceRef.current = instance
+    element.addEventListener('show.bs.modal', handleShow)
+    element.addEventListener('shown.bs.modal', handleShown)
     element.addEventListener('hidden.bs.modal', handleHidden)
 
     return () => {
+      element.removeEventListener('show.bs.modal', handleShow)
+      element.removeEventListener('shown.bs.modal', handleShown)
       element.removeEventListener('hidden.bs.modal', handleHidden)
       instance.dispose()
       instanceRef.current = null
@@ -48,11 +65,16 @@ export function Modal({ isOpen, onClose, title, size, children }: ModalProps) {
   }, [])
 
   useEffect(() => {
+    wantsOpenRef.current = isOpen
     if (isOpen) {
       void instanceRef.current?.show()
-    } else {
+    } else if (!isOpeningRef.current) {
       void instanceRef.current?.hide()
     }
+    // Otherwise the modal is still fading in. Tabler ignores hide() until
+    // that animation ends, so a save that completed within those 0.3 s
+    // used to leave the dialog open. The close is carried out by
+    // handleShown as soon as the animation finishes.
   }, [isOpen])
 
   const dialogClassName = [

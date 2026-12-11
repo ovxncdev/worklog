@@ -4,7 +4,7 @@ import { Link } from 'react-router'
 
 import { usePageTitle } from '../components/layout/usePageTitle'
 import { useAuth } from '../features/auth/authContext'
-import { AuthError } from '../features/auth/authService'
+import { describeAuthError } from '../features/auth/authMessages'
 import { EmailField } from '../features/auth/components/EmailField'
 import { PasswordField } from '../features/auth/components/PasswordField'
 import {
@@ -14,7 +14,7 @@ import {
 
 export function LoginPage() {
   usePageTitle('Sign in')
-  const { signIn, demoAccount } = useAuth()
+  const { signIn, notice } = useAuth()
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -39,11 +39,9 @@ export function LoginPage() {
       await signIn({ email, password })
     } catch (error) {
       setIsSubmitting(false)
-      setFormError(
-        error instanceof AuthError && error.code === 'invalid_credentials'
-          ? 'The email address or password is incorrect.'
-          : 'Sign-in failed. Please try again.',
-      )
+      // Wrong credentials, rate limiting (with the wait time), an
+      // unavailable server and a network failure each get their own text.
+      setFormError(describeAuthError(error, 'sign-in'))
     }
   }
 
@@ -52,10 +50,16 @@ export function LoginPage() {
       <div className="card card-md">
         <div className="card-body">
           <h2 className="h2 text-center mb-4">Sign in to your account</h2>
-          {formError && (
+          {formError ? (
             <div className="alert alert-danger" role="alert">
               {formError}
             </div>
+          ) : (
+            notice === 'expired' && (
+              <div className="alert alert-info" role="status">
+                Your session has expired. Sign in again to continue.
+              </div>
+            )
           )}
           <form onSubmit={handleSubmit} noValidate>
             <EmailField
@@ -87,13 +91,6 @@ export function LoginPage() {
       <div className="text-center text-secondary mt-3">
         Don't have an account yet? <Link to="/register">Create account</Link>
       </div>
-      {demoAccount && (
-        <div className="text-center text-secondary mt-3">
-          Demo mode. Sign in with <strong>{demoAccount.email}</strong> and
-          password <strong>{demoAccount.password}</strong>, or create an
-          account.
-        </div>
-      )}
     </>
   )
 }

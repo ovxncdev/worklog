@@ -1,0 +1,136 @@
+# Worklog isolated end-to-end stack, for the browser integration tests.
+#
+# The complete application (Nginx, backend, PostgreSQL, Redis), as its own
+# Compose project ("worklog-e2e"). It shares nothing with the development
+# stack in compose.yaml:
+#
+# - different project name, so different containers and networks
+# - no named volume: PostgreSQL keeps its data in memory (tmpfs), so every
+#   start is an empty database and nothing survives `down`
+# - its own credentials, from .env.test
+# - only the frontend is published, on 127.0.0.1:8081 by default, so it can
+#   run next to the development stack on 8080
+#
+# The Playwright tests run on the host and drive a real browser against
+# http://127.0.0.1:8081. They create throwaway accounts in this stack only.
+#
+# Run (from the project root):
+#   docker compose --env-file .env.test -f compose.e2e.yaml up --build --detach
+#   cd frontend; npm run test:e2e; cd ..
+#   docker compose --env-file .env.test -f compose.e2e.yaml down --volumes
+
+name: worklog-e2e
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.test}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.test}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.test}
+    tmpfs:
+      - /var/lib/postgresql
+    networks:
+      - data
+    healthcheck:
+      # Checked over TCP on purpose: during first-time initialisation the
+      # image runs a temporary server on the Unix socket only, and that
+      # must not count as ready.
+      test: ["CMD-SHELL", "pg_isready --host 127.0.0.1 --username \"$$POSTGRES_USER\" --dbname \"$$POSTGRES_DB\""]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  redis:
+    image: redis:8.4-alpine
+    command:
+      - redis-server
+      - --requirepass
+      - ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # One-shot job: applies database migrations, then exits.
+  migrate:
+    build:
+      context: ./backend
+      target: runtime
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment: &backend-environment
+      WORKLOG_ENVIRONMENT: test
+      WORKLOG_POSTGRES_HOST: postgres
+      WORKLOG_POSTGRES_PORT: "5432"
+      WORKLOG_POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in .env.test}
+      WORKLOG_POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in .env.test}
+      WORKLOG_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.test}
+      WORKLOG_REDIS_HOST: redis
+      WORKLOG_REDIS_PORT: "6379"
+      WORKLOG_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env.test}
+      WORKLOG_JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env.test (run scripts\New-EnvFiles.ps1)}
+      WORKLOG_TRUSTED_PROXY_HOSTS: frontend
+      # Every browser test arrives from the same address, and several of
+      # them fail a login on purpose. The per-IP limit is raised here so
+      # repeated runs do not lock the whole suite out. The per-account limit
+      # keeps its real value (5), and one test exercises it.
+      WORKLOG_LOGIN_MAX_FAILURES_PER_IP: "1000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - data
+
+  backend:
+    build:
+      context: ./backend
+      target: runtime
+    environment: *backend-environment
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - edge
+      - data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WORKLOG_E2E_PORT:-8081}:8080"
+    networks:
+      - edge
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  edge:
+  data:
+    internal: true

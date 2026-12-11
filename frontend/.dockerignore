@@ -5,3 +5,7 @@ dist/
 Dockerfile
 .dockerignore
 README.md
+e2e/
+test-results/
+playwright-report/
+playwright.config.ts

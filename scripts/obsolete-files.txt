@@ -1,0 +1,37 @@
+# Files that earlier milestones shipped and later milestones removed.
+#
+# Extracting a newer ZIP over an older working copy adds and replaces files
+# but never deletes any, so these can still be lying around. None of them is
+# used by the application. Some no longer compile and can break the build.
+#
+# One path per line, relative to the project root, forward slashes.
+# Read by scripts/Remove-ObsoleteFiles.ps1 (deletes them) and
+# scripts/check-obsolete-files.sh (CI fails if any exist).
+#
+# How this list was made: every file in every delivered package
+# (worklog-frontend-m1.zip to worklog-m5-1-2.zip) that is not in the final
+# project.
+
+# Mock authentication (M2.4), replaced by apiAuthService.ts in M4.
+frontend/src/features/auth/mockAuthService.ts
+
+# In-memory sample tasks and their React context (M2.1-M2.2), replaced by
+# tasksApi.ts and taskQueries.ts in M4.
+frontend/src/features/tasks/sampleTasks.ts
+frontend/src/features/tasks/TasksProvider.tsx
+frontend/src/features/tasks/tasksContext.ts
+
+# Statistics and forecast calculated in the browser (M2.2-M2.3). The backend
+# calculates them since M4.
+frontend/src/features/analytics/taskStats.ts
+frontend/src/features/forecast/forecast.ts
+
+# Overview chart files from M2.2, moved to features/analytics/ and
+# components/ui/ in M2.3.
+frontend/src/features/overview/chartTheme.ts
+frontend/src/features/overview/components/CompletionHistoryChart.tsx
+frontend/src/features/overview/components/StatCard.tsx
+frontend/src/features/overview/components/StatusDonutChart.tsx
+
+# Placeholder that kept the empty migrations directory in the M3.1 package.
+backend/alembic/versions/README.md

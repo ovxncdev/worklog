@@ -39,6 +39,10 @@ def create_db_engine(settings: Settings) -> Engine:
     return create_engine(
         settings.database_url,
         pool_pre_ping=True,
+        # A database error's message normally quotes the statement's
+        # parameters. Those can be email addresses, task text or a password
+        # hash, and the message ends up in the logs. Leave them out.
+        hide_parameters=True,
         connect_args={
             "connect_timeout": CONNECT_TIMEOUT_SECONDS,
             # Every session works in UTC, whatever the server default is,

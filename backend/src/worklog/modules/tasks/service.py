@@ -8,12 +8,15 @@ the request body.
 import math
 import uuid
 from dataclasses import dataclass
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from worklog.core.dates import date_range, day_boundaries
 from worklog.modules.tasks import repository
-from worklog.modules.tasks.models import Task, TaskStatus
+from worklog.modules.tasks.models import Task, TaskPriority, TaskStatus
 from worklog.modules.tasks.repository import TaskQuery
 from worklog.modules.tasks.schemas import TaskCreate, TaskListParams, TaskUpdate
 
@@ -115,3 +118,61 @@ def delete_task(session: Session, owner_id: uuid.UUID, task_id: uuid.UUID) -> No
         raise TaskNotFoundError
     repository.delete_task(session, task)
     session.commit()
+
+
+@dataclass(frozen=True)
+class TaskSnapshot:
+    """The facts about one task that statistics are computed from."""
+
+    status: TaskStatus
+    priority: TaskPriority
+    created_at: datetime
+    completed_at: datetime | None
+
+
+def get_task_snapshots(session: Session, owner_id: uuid.UUID) -> list[TaskSnapshot]:
+    """Every task of one user, reduced to what statistics need.
+
+    This is how the analytics and forecasting modules read task data: through
+    this service, scoped to an owner, never through the tasks repository or
+    the ORM model directly.
+
+    Every row is transferred and the counting happens in Python. Statistics
+    and analytics work this way. The forecast did too until M5, and can
+    still be switched back to it (``WORKLOG_FORECAST_AGGREGATION=python``)
+    so the performance benchmark can measure the original behaviour; by
+    default it now uses ``count_completions_by_day`` below.
+    """
+    return [
+        TaskSnapshot(status, priority, created_at, completed_at)
+        for status, priority, created_at, completed_at in repository.list_task_facts(
+            session, owner_id
+        )
+    ]
+
+
+def get_first_task_created_at(session: Session, owner_id: uuid.UUID) -> datetime | None:
+    """When the user's earliest task was created; None if they have none."""
+    return repository.first_created_at(session, owner_id)
+
+
+def count_completions_by_day(
+    session: Session,
+    owner_id: uuid.UUID,
+    *,
+    first: date,
+    last: date,
+    timezone: ZoneInfo,
+) -> list[tuple[date, int]]:
+    """Completions per local calendar day from ``first`` to ``last`` inclusive.
+
+    Counted by PostgreSQL. Every day in the range is returned, oldest
+    first, including days with no completions. The result is the same as
+    loading the snapshots and counting them with
+    ``analytics.calculations.completions_by_day``.
+    """
+    days = date_range(first, last)
+    counts = repository.count_completions_between(
+        session, owner_id, day_boundaries(first, last, timezone)
+    )
+    return list(zip(days, counts, strict=True))

@@ -1,0 +1,174 @@
+# Worklog continuous integration for GitLab.
+#
+# The same checks as .github/workflows/ci.yml, with the same commands a
+# developer runs locally (see README.md and docs/ci-cd.md). There is no
+# deployment step.
+#
+# A job fails when any command in it exits non-zero. No job uses
+# `allow_failure` or `|| true` on a check. `docker compose run` exits with
+# the test container's own exit code.
+#
+# Dependencies are installed only from the committed lockfiles
+# (backend/uv.lock with `uv sync --frozen`, frontend/package-lock.json with
+# `npm ci`).
+#
+# Requires a runner that can run Docker-in-Docker (privileged), as
+# GitLab.com's shared Linux runners can.
+
+stages:
+  - check
+  - test
+  - integration
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+
+variables:
+  DOCKER_HOST: tcp://docker:2376
+  DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_TLS_VERIFY: "1"
+  DOCKER_CERT_PATH: "/certs/client"
+
+# Jobs that build images or start Compose stacks.
+.docker:
+  image: docker:27
+  services:
+    - docker:27-dind
+  before_script:
+    - docker info > /dev/null
+    # Throwaway secrets for this job only.
+    - sh scripts/new-env-files.sh
+
+repository:
+  stage: check
+  image: alpine:3.22
+  before_script:
+    - apk add --no-cache git
+  script:
+    - test -f backend/uv.lock
+    - test -f frontend/package-lock.json
+    - |
+      tracked=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -v '^\.env\.example$' || true)
+      if [ -n "$tracked" ]; then
+        echo "Environment files must not be committed:"
+        echo "$tracked"
+        exit 1
+      fi
+    - sh scripts/check-obsolete-files.sh
+
+backend:
+  stage: test
+  extends: .docker
+  script:
+    - docker build --target test --tag worklog-backend-test backend
+    - docker run --rm worklog-backend-test uv lock --check
+    - docker run --rm worklog-backend-test sh -c "ruff check . && ruff format --check ."
+    - docker compose --env-file .env.test -f compose.test.yaml run --rm --build tests
+  after_script:
+    - docker compose --env-file .env.test -f compose.test.yaml down --volumes
+
+frontend:
+  stage: test
+  image: node:22-alpine
+  cache:
+    key:
+      files:
+        - frontend/package-lock.json
+    paths:
+      - frontend/.npm/
+  script:
+    - cd frontend
+    - npm ci --cache .npm --prefer-offline
+    - npm run lint
+    - npm test
+    - npm run build
+
+audit-frontend:
+  stage: test
+  image: node:22-alpine
+  script:
+    - cd frontend
+    - npm audit --package-lock-only
+
+audit-backend:
+  stage: test
+  extends: .docker
+  script:
+    - docker build --target test --tag worklog-backend-test backend
+    - >
+      docker run --rm worklog-backend-test sh -c "
+      uv export --frozen --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt --quiet &&
+      uvx pip-audit==2.10.1 --requirement /tmp/requirements.txt --require-hashes --disable-pip"
+
+images:
+  stage: integration
+  extends: .docker
+  script:
+    - docker compose build
+    - docker compose up --detach
+    - |
+      ready=0
+      for attempt in $(seq 1 30); do
+        if docker compose exec -T frontend wget --quiet --output-document=- http://127.0.0.1:8080/api/health/ready; then
+          ready=1
+          break
+        fi
+        sleep 2
+      done
+      if [ "$ready" != "1" ]; then
+        echo "The stack did not become ready."
+        docker compose logs --no-color
+        exit 1
+      fi
+    - docker compose exec -T frontend wget --quiet --spider http://127.0.0.1:8080/
+  after_script:
+    - docker compose down --volumes
+
+browser:
+  stage: integration
+  extends: .docker
+  needs: [backend, frontend]
+  script:
+    - docker compose --env-file .env.test -f compose.e2e.yaml up --build --detach
+    - |
+      ready=0
+      for attempt in $(seq 1 30); do
+        if docker compose --env-file .env.test -f compose.e2e.yaml exec -T frontend wget --quiet --spider http://127.0.0.1:8080/api/health/ready; then
+          ready=1
+          break
+        fi
+        sleep 2
+      done
+      if [ "$ready" != "1" ]; then
+        echo "The end-to-end stack did not become ready."
+        docker compose --env-file .env.test -f compose.e2e.yaml logs --no-color
+        exit 1
+      fi
+    # With Docker-in-Docker the published port is not reachable from this
+    # job's container. The browser therefore runs in a container on the
+    # stack's own network and addresses Nginx by its service name. The
+    # test files are copied in, so no directory has to be shared with the
+    # Docker daemon.
+    - >
+      docker create --name worklog-browser-tests --network worklog-e2e_edge
+      --env E2E_BASE_URL=http://frontend:8080 --env CI=true --workdir /work
+      node:22-bookworm
+      sh -c "npm ci && npx playwright install --with-deps chromium && npm run test:e2e"
+    - docker cp frontend/. worklog-browser-tests:/work
+    # Exits with the test run's own exit code.
+    - docker start --attach worklog-browser-tests
+  after_script:
+    - mkdir -p report
+    - docker cp worklog-browser-tests:/work/playwright-report report/ || true
+    - docker cp worklog-browser-tests:/work/test-results report/ || true
+    - docker rm --force worklog-browser-tests || true
+    - docker compose --env-file .env.test -f compose.e2e.yaml down --volumes
+  artifacts:
+    when: on_failure
+    paths:
+      - report/
+    expire_in: 1 week

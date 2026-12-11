@@ -15,6 +15,13 @@ from sqlalchemy import URL
 
 Environment = Literal["development", "test", "production"]
 
+# How the forecast counts completions per day.
+#   "sql"     PostgreSQL counts them (the default).
+#   "python"  The original implementation: every task row of the user is
+#             loaded and counted in application code. Kept so the
+#             performance benchmark can still measure the "before" state.
+ForecastAggregation = Literal["sql", "python"]
+
 JWT_SECRET_MIN_BYTES = 32
 
 
@@ -54,6 +61,10 @@ class Settings(BaseSettings):
     # default) means no forwarding header is ever trusted and the client
     # address is always the TCP peer.
     trusted_proxy_hosts: str = ""
+
+    # See ForecastAggregation above. Both settings return the same forecast;
+    # only where the counting happens differs.
+    forecast_aggregation: ForecastAggregation = "sql"
 
     @field_validator("jwt_secret")
     @classmethod

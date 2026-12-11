@@ -6,9 +6,9 @@ import { useMemo } from 'react'
 import Chart from 'react-apexcharts/core'
 
 import { chartColors, xAxisCrosshairs } from '../../analytics/chartTheme'
-import type { DailyCount } from '../../analytics/taskStats'
-import { formatPrediction } from '../forecast'
-import type { ForecastDay } from '../forecast'
+import type { DailyCount } from '../../analytics/types'
+import { formatPrediction } from '../formatPrediction'
+import type { ForecastDay } from '../types'
 
 const CHART_HEIGHT = 288
 
@@ -22,7 +22,10 @@ const formatValue = (value: number) =>
   Number.isInteger(value) ? String(value) : formatPrediction(value)
 
 interface ForecastChartProps {
-  /** Actual completions per day, oldest first, ending today. */
+  /**
+   * Actual completions per day, oldest first, ending today. The last entry
+   * is today so far; the forecast itself was calculated without it.
+   */
   history: DailyCount[]
   /** Predicted completions per day, starting tomorrow. */
   forecast: ForecastDay[]

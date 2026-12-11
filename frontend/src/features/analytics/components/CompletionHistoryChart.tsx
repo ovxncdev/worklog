@@ -3,7 +3,7 @@ import 'apexcharts/bar'
 import { useMemo } from 'react'
 import Chart from 'react-apexcharts/core'
 
-import type { DailyCount } from '../taskStats'
+import type { DailyCount } from '../types'
 import { chartColors, xAxisCrosshairs } from '../chartTheme'
 
 const CHART_HEIGHT = 240
