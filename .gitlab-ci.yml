@@ -102,7 +102,7 @@ audit-backend:
     - >
       docker run --rm worklog-backend-test sh -c "
       uv export --frozen --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt --quiet &&
-      uvx pip-audit==2.10.1 --requirement /tmp/requirements.txt --require-hashes --disable-pip"
+      uv tool run pip-audit==2.10.1 --requirement /tmp/requirements.txt --require-hashes --disable-pip"
 
 images:
   stage: integration

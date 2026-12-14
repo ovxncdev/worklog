@@ -217,7 +217,7 @@ cd frontend; npm audit; cd ..
 
 # Backend dependencies (inside the test image, so nothing is installed locally)
 docker build --target test --tag worklog-backend-test backend
-docker run --rm worklog-backend-test sh -c "uv export --frozen --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt --quiet && uvx pip-audit==2.10.1 --requirement /tmp/requirements.txt --require-hashes --disable-pip"
+docker run --rm worklog-backend-test sh -c "uv export --frozen --no-emit-project --format requirements-txt --output-file /tmp/requirements.txt --quiet && uv tool run pip-audit==2.10.1 --requirement /tmp/requirements.txt --require-hashes --disable-pip"
 
 # No environment file is tracked by Git (expect no output)
 git ls-files | Select-String -Pattern '(^|/)\.env($|\.)' | Where-Object { $_ -notmatch '\.env\.example$' }

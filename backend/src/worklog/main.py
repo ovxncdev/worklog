@@ -64,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     docs_enabled = settings.environment != "production"
 
     app = FastAPI(
+        swagger_ui_parameters={"defaultModelsExpandDepth": -1},
         title="Worklog API",
         version="0.1.0",
         description=API_DESCRIPTION,
